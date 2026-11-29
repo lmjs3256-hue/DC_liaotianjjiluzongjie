@@ -4,8 +4,8 @@
 > 用 AI 总结成一份手机端友好的中文日报 → 推送到 **飞书群** 和 **Telegram**。
 > 可以手动触发，也可以直接在 Telegram 里发一句话就让它干活。
 
-**当前版本：v1.30.14** ｜ 更新记录见 **[CHANGELOG.md](CHANGELOG.md)**
-**当前模型：A·DeepSeek V4.1 + B·Kimi K3（对比模式，Engy / Bittensor SN53）** ｜ 换模型只改 `config.json`，见 [常见问题](#九常见问题排错)
+**当前版本：v1.30.15** ｜ 更新记录见 **[CHANGELOG.md](CHANGELOG.md)**
+**当前模型：SN53 Engy / kimi-k3.1-pro（默认；SN28 SayGM 同为 kimi-k3.1-pro）** ｜ 换模型可用 `/模型`，见 [常见问题](#九常见问题排错)
 
 ## ✨ 核心特性
 
@@ -886,8 +886,8 @@ A：当前默认接 **Engy（Bittensor SN53）上的 `kimi-k3`**，并关闭了�
 
 | 渠道 | `deepseek_base_url` | `deepseek_model` | 备注 |
 |---|---|---|---|
-| **Engy / Kimi K3（当前）** | `https://api.engy.ai/v1` | `kimi-k3` | SN53 验证推理网络，$1.95/$9.75 每百万 token；**需在 `deepseek_extra_params` 里关思考**，否则可能思考到没正文 |
-| **SN28 SayGM / Kimi K3（预置）** | `https://api.saygm.com/v1` | `kimi-k3` | SN28 的 OpenAI 兼容网关（docs.saygm.com/api/overview），key 格式 `gm_live_…`；同样要关思考（`/模型` 切换会自动带）； Claude/Gemini 只走各自原生接口、**本项目用不了** |
+| **Engy / Kimi K3.1 Pro（SN53 默认）** | `https://api.engy.ai/v1` | `kimi-k3.1-pro` | 2026-11-30 升级，`/v1/models` 已列出且最小调用通过；**需在 `deepseek_extra_params` 里关思考**。旧版 `kimi-k3` 可用 `/模型 sn53-k3` 回退 |
+| **SN28 SayGM / Kimi K3.1 Pro（SN28 默认）** | `https://api.saygm.com/v1` | `kimi-k3.1-pro` | SN28 的 OpenAI 兼容网关（docs.saygm.com/api/overview），key 格式 `gm_live_…`；11-30 验证模型列表与最小调用均通过（经本地 7890 代理）。旧版用 `/模型 sn28-k3` 回退；Claude/Gemini 只走各自原生接口、**本项目用不了** |
 | DeepSeek（最便宜） | `https://api.deepseek.com/v1` | `deepseek-chat` | 国内直连，无需代理 |
 | DeepSeek 强推理 | 同上 | `deepseek-reasoner` | 更慢更贵；推理模型对温度不敏感，结构可能更啰嗦 |
 | Moonshot 官方 Kimi | `https://api.moonshot.cn/v1` | `kimi-k3` | ¥20/¥100 每百万 token，比 Engy 贵，胜在稳定 |

@@ -109,7 +109,8 @@ HELP = (
     "   （与 /社区 关键词日报完全隔离：这是群的原始聊天，只留SN/专名/关键人物相关）\n"
     "🤖 /模型 大模型平台切换（档案名不区分大小写：sn53/sn28；旧名 engy=sn53）：\n"
     "   /模型              列出档案+当前；/模型 sn28 切到 SN28 SayGM\n"
-    "   /模型 sn53         切回 SN53 Engy（旧写法 /模型 engy 也认）\n"
+    "   /模型 sn53         切回 SN53 Engy（默认 kimi-k3.1-pro；旧名 /模型 engy 也认）\n"
+    "   /模型 sn53-k3      回退到旧版 kimi-k3；SN28 同理：/模型 sn28-k3\n"
     "   /模型 添加 <名> <base_url> <模型名> <key> 现场加平台（key会留聊天记录，注意）\n"
     "   /模型 删除 <名>    删除档案（不能删当前在用的）；/模型 当前 看当前\n"
     "   切换写盘即生效，下次日报/投研就是新模型，无需重启\n"
@@ -2123,7 +2124,7 @@ def handle(text, chat_id):
                     lines.append("  %s %s · %s · %s · key %s"
                                  % ("✅" if p["active"] else "　", p["name"],
                                     p["label"], p["base_url"], p["key_mask"]))
-                lines += ["", "切换：/模型 <档案名>（sn28/SN28 都行；sn53 旧名 engy 也认）",
+                lines += ["", "切换：/模型 <档案名>（sn53/sn28 默认 pro；回退旧版用 sn53-k3/sn28-k3）",
                           "添加：/模型 添加 <名> <base_url> <模型名> <api_key>",
                           "删除：/模型 删除 <名>；当前：/模型 当前",
                           "⚠️ 添加会把 key 存进 config.json 明文、并留在 TG 聊天记录里，注意保管。"]

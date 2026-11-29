@@ -8,6 +8,8 @@
     Engy（Bittensor SN53）的 api.engy.ai/v1 + kimi-k3。手改三个字段不方便，
     故做「档案 + 切换」：常用平台各存一份档案，TG 里一句话切换。
     档案按 SN 编号命名（sn53 / sn28），不区分大小写；旧名 engy 兼容为 sn53 别名。
+    v1.30.15 起 sn53 / sn28 默认模型为 kimi-k3.1-pro；旧 kimi-k3 保留在
+    sn53-k3 / sn28-k3 供回退。
 
 设计要点：
     1. 档案存在 config.json 的 llm_profiles[] 里，当前用哪个记在 active_llm_profile。
@@ -159,8 +161,13 @@ def switch(name):
     }
 
 
-def add(name, base_url, model, api_key, label=None):
-    """现场添加/覆盖一个档案。返回展示信息 dict。"""
+def add(name, base_url, model, api_key, label=None,
+        extra_params=None, max_tokens=None, timeout=None):
+    """现场添加/覆盖一个档案。返回展示信息 dict。
+
+    可选项（extra_params/max_tokens/timeout）显式传入时覆盖旧值；
+    未传且覆盖同名档案时沿用旧值，避免切换后丢失关思考等必需设置。
+    """
     name = _norm(name)
     base_url = str(base_url or "").strip().rstrip("/")
     model = str(model or "").strip()
@@ -180,12 +187,16 @@ def add(name, base_url, model, api_key, label=None):
         "model": model,
         "api_key": api_key,
     }
+    for opt, val in (("extra_params", extra_params), ("max_tokens", max_tokens),
+                     ("timeout", timeout)):
+        if val is not None:
+            item[opt] = val
     replaced = False
     for i, old in enumerate(profiles):
         if _norm(old.get("name")) == name:
-            # 覆盖同名档案，但保留它已有的可选项（extra_params/max_tokens/timeout）
+            # 覆盖同名档案：显式传入的可选项已生效，未传的沿用旧值
             for opt in ("extra_params", "max_tokens", "timeout"):
-                if opt in old:
+                if opt not in item and opt in old:
                     item[opt] = old[opt]
             profiles[i] = item
             replaced = True

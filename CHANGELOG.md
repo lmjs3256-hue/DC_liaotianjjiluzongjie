@@ -8,11 +8,15 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.14** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.15** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
 
 ---
+
+## v1.30.15 — 2026-11-30
+
+- **SN53 / SN28 默认模型升级 kimi-k3.1-pro**：两家网关 `/v1/models` 均列出 `kimi-k3.1-pro`，各做一次最小 chat 调用（只回 OK）均通过（SN28 需经本地 7890 代理）。`config.json`：`sn53`（Engy `api.engy.ai/v1`）、`sn28`（SayGM `api.saygm.com/v1`）两个默认档案的 `model` 改为 `kimi-k3.1-pro`，网关/密钥/`extra_params`（关思考）/`max_tokens`/`timeout` 沿用原值；旧 `kimi-k3` 另存 `sn53-k3` / `sn28-k3` 回退档案，发 `/模型 sn53-k3` 或 `/模型 sn28-k3` 即可切回。当前生效档案仍是 `sn53`，主配置已写回新模型，下次日报/投研直接生效、无需重启。代码侧 `llm_profiles.add()` 新增可选 `extra_params`/`max_tokens`/`timeout`（显式传入覆盖、未传沿用旧值），`/模型` 帮助与档案列表提示默认 pro 与回退名。E 盘规则文档升 v1.25。回归 `test_model_defaults_v13015.py` 14/14。
 
 ## v1.30.14 — 2026-11-28
 

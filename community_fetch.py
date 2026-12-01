@@ -303,6 +303,18 @@ def cdp_group_messages(args, cfg=None, log=print):
     return res
 
 
+def cdp_tweet_replies(tweet_id, cfg=None, log=print):
+    """用真人 Edge CDP 抓 x.com 推文页的可见评论（v1.30.17）。
+
+    开临时标签访问推文页，抓 article 列表里的回复，抓完即关，不影响 dtt 页面。
+    失败抛异常，由调用方降级为「评论内容未能核实」。
+    """
+    res = _run_cdp("tweetreplies", str(tweet_id), timeout=90, cfg=cfg)
+    if not res.get("ok"):
+        raise RuntimeError("CDP 推文评论抓取失败：%s" % (res.get("error") or str(res)[:200]))
+    return res
+
+
 # 会话凭证落盘目录：必须在 ~/.pw-browser/ 内（CLI 的 export/import 路径限制）。
 # 文件 0600（CLI 写），只存本机、已 gitignore，绝不一入库/不进对话。
 _SESSION_DIR = os.path.join(os.path.expanduser("~"), ".pw-browser")

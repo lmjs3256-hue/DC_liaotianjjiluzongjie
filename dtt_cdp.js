@@ -291,6 +291,70 @@ async function groupMessages(argsJson) {
   out(result);
 }
 
+// 抓推文评论（v1.30.17）：用 CDP 开一个临时标签访问 x.com 推文页，
+// 从 article 列表提取可见回复（第 1 条为原推、其后为评论），抓完立即关闭临时标签，
+// 不影响已登录的 dtt 页面。X 改版后 data-testid 不可靠，改用 article.innerText。
+async function tweetReplies(tweetId) {
+  let targetId = null;
+  const maxReplies = 5;
+  try {
+    const newUrl = 'https://x.com/i/web/status/' + encodeURIComponent(tweetId);
+    // CDP 的 context.newPage 在 attach 模式下可能被拒，改走 HTTP /json/new 建标签。
+    const nr = await fetch(CDP + '/json/new?' + encodeURI(newUrl), { method: 'PUT' });
+    const nt = await nr.json();
+    targetId = nt.id || null;
+    if (!targetId) return out({ ok: false, error: '创建临时标签失败' });
+
+    const browser = await chromium.connectOverCDP(CDP);
+    let page = null;
+    // 新建标签要一点时间才出现在 attach 的 context 里，轮询等待（最多 ~6s）
+    for (let attempt = 0; attempt < 12 && !page; attempt++) {
+      await new Promise(r => setTimeout(r, 500));
+      for (const c of browser.contexts()) {
+        for (const p of c.pages()) {
+          try { if (p.url().includes('x.com') || p.url().includes('/status/' + tweetId)) { page = p; break; } } catch (_) {}
+        }
+        if (page) break;
+      }
+    }
+    if (!page) return out({ ok: false, error: '未找到推文页标签' });
+
+    // 等评论 article 渲染（最多 ~8s）
+    try { await page.waitForSelector('article', { timeout: 8000 }); } catch (_) {}
+    await new Promise(r => setTimeout(r, 2500));
+
+    const data = await page.evaluate((limit) => {
+      const arts = Array.from(document.querySelectorAll('article'));
+      const text = (document.body.innerText || '').slice(0, 4000);
+      const isUi = (s) => /^(显示翻译|翻译|显示更多|回复|转帖|点赞|浏览| bookmark|分享)/i.test(s) ||
+                            /^[\d,]+$/.test(s) || /^\d+(秒|分钟|小时|天|周|月|年)/.test(s) ||
+                            /^(秒|分钟|小时|天|周|月|年)$/.test(s);
+      const replies = [];
+      // 第 0 条 article 是原推；其后为回复
+      for (const art of arts.slice(1)) {
+        if (replies.length >= limit) break;
+        const lines = (art.innerText || '').split('\n').map(x => x.trim()).filter(Boolean);
+        if (lines.length < 3) continue;
+        const author = lines[0];
+        const handle = (lines[1].match(/@([A-Za-z0-9_]{1,20})/) || [])[1] || '';
+        const bodyLines = lines.slice(2).filter(x => !isUi(x));
+        const body = bodyLines.join(' ').replace(/\s+/g, ' ').trim().slice(0, 400);
+        if (!body) continue;
+        replies.push({ author, handle, text: body });
+      }
+      return { ok: true, replies, articles: arts.length, bodyHead: text };
+    }, maxReplies);
+
+    // 关闭临时标签，恢复用户原本的页面
+    try { await fetch(CDP + '/json/close/' + targetId); } catch (_) {}
+    out(data);
+  } catch (e) {
+    if (targetId) { try { await fetch(CDP + '/json/close/' + targetId); } catch (_) {} }
+    out({ ok: false, error: String(e && e.message || e) });
+  }
+  process.exit(0);
+}
+
 (async () => {
   const cmd = process.argv[2] || 'probe';
   try {
@@ -298,6 +362,7 @@ async function groupMessages(argsJson) {
     else if (cmd === 'fetch') await fetchRange(process.argv[3], process.argv[4]);
     else if (cmd === 'snchannel') await snChannel(process.argv[3]);
     else if (cmd === 'groupmessages') await groupMessages(process.argv[3]);
+    else if (cmd === 'tweetreplies') await tweetReplies(process.argv[3]);
     else out({ ok: false, error: 'unknown cmd: ' + cmd });
   } catch (e) {
     out({ ok: false, error: String(e && e.message || e) });

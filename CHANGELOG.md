@@ -8,11 +8,15 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.16** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.17** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
 
 ---
+
+## v1.30.17 — 2026-12-01
+
+- **TG 群日报推文四要素（正文 + 热度 + 评论观点）**：用户指出此前对群内转发的子网相关推特链接只核实正文、未确认链接内容与热度、评论观点。新增：① `tweet_fetch._parse_engagement()` 从 fxtwitter 镜像抽 `views/replies/likes/retweets/quotes/bookmarks` 热度（实测浏览/评论/赞/转发/引用/收藏全部返回）；② `dtt_cdp.js` 新增 `tweetreplies` 命令 —— 真人 Edge CDP 开临时标签访问 x.com 推文页，抓 `article` 列表里的可见回复（作者+@handle+正文，最多 5 条），抓完立即关闭临时标签、不影响 dtt 页；`community_fetch.cdp_tweet_replies()` 封装调用；③ `_fetch_replies()` 走 CDP，失败降级为「评论内容未能核实」只报评论数；④ 缓存按推文 ID：正文/热度长缓存、评论短 TTL（30 分钟），失败短 TTL 重试。⑤ `tg_group_digest._tweet_lines()` 把发布人/正文/热度/评论观点注入输入行，提示词「🔗 推文核实」节强制 **①转发人→②发布人→③内容观点→④热度与评论观点** 四要素齐备，热度照抄真实数字、评论只写可见回复、不贴原始链接、失败如实标注不编造。真实数据端到端验证：4 条含链接消息均拿到热度与评论（如 SN114 bitts_io 钱包问题推文 浏览3713/评论4/赞89，含官方回复）。E 盘规则文档升 v1.27。回归 `test_tweet_engagement_v13017.py` 34/34，全量测试绿。
 
 ## v1.30.16 — 2026-12-01
 

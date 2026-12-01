@@ -183,19 +183,36 @@ def _body_clean(e):
 
 
 def _tweet_lines(e):
-    """把核实过的推文正文附到消息行后：模型据此提炼内容，而不是只写「转发了链接」。
+    """把核实过的推文正文 + 热度 + 评论附到消息行后（v1.30.17 推文四要素）。
 
-    核实成功 → 给正文（不贴原链接）；失败 → 如实标注，明确禁止编造。
+    转发人取消息作者（上层 build_input 已在行首给出），这里给出：
+    发布人 / 正文 / 热度 / 评论观点。失败项逐项如实标注，禁止编造。
     """
     out = []
     for tw in (e.get("_tweets") or []):
-        if tw.get("ok") and tw.get("text"):
-            who = ("（%s）" % tw["author"]) if tw.get("author") else ""
-            out.append("  ↳ 🔗推文核实%s：%s"
-                       % (who, CD._clean(tw["text"], TF.MAX_TWEET_CHARS)))
-        else:
+        if not (tw.get("ok") and tw.get("text")):
             out.append("  ↳ 🔗推文核实：%s；只写该消息里已有的上下文，禁止编造推文正文。"
                        % (tw.get("note") or "内容未能核实"))
+            continue
+        who = ("发布人 %s" % tw["author"]) if tw.get("author") else "发布人未核实"
+        line = "  ↳ 🔗推文核实（%s）：%s" % (who, CD._clean(tw["text"], TF.MAX_TWEET_CHARS))
+        out.append(line)
+        # 热度：能取到几个写几个
+        eng = tw.get("engagement") or {}
+        eng_txt = " ".join("%s %s" % (k, v) for k, v in eng.items()
+                           if isinstance(v, int) and v >= 0)
+        if eng_txt:
+            out.append("    ↳ 热度：%s（按真实抓取数字反馈，不得改动）" % eng_txt)
+        # 评论观点
+        replies = tw.get("replies") or []
+        if tw.get("replies_ok") and replies:
+            parts = []
+            for r in replies[:TF.MAX_REPLIES]:
+                parts.append("%s：%s" % (r.get("who") or "某用户", r.get("text") or ""))
+            out.append("    ↳ 评论观点（可见回复）：%s" % " ｜ ".join(parts))
+        else:
+            note = tw.get("reply_note") or "评论内容未能核实"
+            out.append("    ↳ 评论观点：%s；只报评论数量，禁止编造评论内容。" % note)
     return out
 
 
@@ -382,9 +399,13 @@ TG_GROUP_SYSTEM_PROMPT = (
     "每条必须凑齐三段：**①话题**（与 Bittensor 哪个子网/机制相关，标 SN）"
     "→ **②人物**（用输入里的显示名）→ **③观点**（他真正的立场：看多/看空/质疑/依据/指向）；"
     "玩笑调侃如实写、不硬拔高；与子网无关的话题不列）\n"
-    "**🔗 推文核实**（输入里带「↳ 🔗推文核实」的消息逐条写："
-    "**谁转发** + **推文作者** + **推文实际讲了什么**（已核实正文）+ 关联哪个 **SN**；"
-    "标的「内容未能核实」的如实说明、只写该消息里已有的上下文，**绝不编造推文内容**；"
+    "**🔗 推文核实**（输入里带「↳ 🔗推文核实」的消息逐条写全**四要素**："
+    "**①转发人**（群内转发者，用显示名）→ **②发布人**（输入「发布人 XXX」里的推文作者）"
+    "→ **③内容观点**（推文实际讲了什么、关联哪个 **SN**，中文短句、词必达意）"
+    "→ **④热度与评论观点**（输入「热度：浏览/评论/赞/转发…」按真实数字反馈，"
+    "「评论观点」把可见回复提炼成一两句、注明是谁的立场）；"
+    "标的「内容未能核实 / 评论内容未能核实」的如实说明、只报评论数量、"
+    "**绝不编造推文正文、热度数字或评论内容**；"
     "**严禁只写「某人转发了一条推特链接」这种空话**；本日无推文链接则整节省略）\n"
     "**👀 关键人物观点**（输入末尾「关键人物发言」里的人必须单列、逐条提炼真正立场，"
     "严禁当普通群友合并或一句带过；人名用输入里的显示名，如 const、iuac、rrik）\n"
@@ -393,10 +414,14 @@ TG_GROUP_SYSTEM_PROMPT = (
     "【三段式与推文核实（最高优先级）】\n"
     "- 每条讨论必须同时有「话题（标 SN）+ 人物 + 观点」，缺任一不算合格；"
     "观点要写清词达意的立场，不写「已准备接入」这种没头没尾的表述。\n"
-    "- 转发推特链接的消息，**必须写出推文正文的实质内容**（输入已在「↳ 🔗推文核实」给出），"
-    "不能只点出人物和「转发链接」；正文是英文的翻成中文短句再提炼，标清关联 SN。\n"
+    "- 转发推特链接的消息，**必须写全四要素：转发人→发布人→内容观点→热度与评论观点**"
+    "（输入已在「↳ 🔗推文核实 / 热度 / 评论观点」给出），不能只点出人物和「转发链接」；"
+    "正文是英文的翻成中文短句再提炼，标清关联 SN。\n"
+    "- 热度数字照抄输入的「浏览/评论/赞/转发/引用/收藏」，有几个写几个，"
+    "**严禁编造或估算没给的数字**；评论观点只写输入「评论观点（可见回复）」里出现的回复，"
+    "注明是谁（@handle）的立场，未抓到就写「评论内容未能核实（共 N 条）」。\n"
     "- 核实失败的推文如实写「内容未能核实」，可根据群里已有上下文判断是否与子网相关，"
-    "但不得补原文没有的推文细节。\n"
+    "但不得补原文没有的推文细节、热度或评论。\n"
     "\n"
     "【人名与写法（硬性）】\n"
     "- **子网统一写「SN编号 子网名」**：SN41 就写 `SN41 Almanac`，SN53 就写 `SN53 engy`。"
@@ -496,8 +521,8 @@ def run_tg_group_day(cfg, day_str, log=print, push=True, group_id=None):
         anchor_set = _anchors(cfg)
         cand = [e for e in payload["events"] if _strict_related(e, cfg, anchor_set)]
         vf = TF.verify_links(cand, cfg, log=log)
-        log("TG群日报推文核实：%d 条消息含链接，抓取 %d / 缓存 %d / 失败 %d"
-            % (vf["checked"], vf["fetched"], vf["cached"], vf["failed"]))
+        log("TG群日报推文核实：%d 条消息含链接，抓取 %d / 缓存 %d / 失败 %d；评论抓取 %d 条"
+            % (vf["checked"], vf["fetched"], vf["cached"], vf["failed"], vf.get("replies", 0)))
     except Exception as e:
         log("TG群日报推文核实跳过（不影响生成）：%s" % e)
 

@@ -74,7 +74,8 @@ if not help_txt:
 else:
     src = help_txt
 check("帮助文本提示默认 pro", "kimi-k3.1-pro" in src and "sn53-k3" in src)
-check("版本号已更新", P.__version__ == "1.30.15", P.__version__)
+check("版本号已更新", tuple(int(x) for x in P.__version__.split(".")) >= (1, 30, 15),
+      P.__version__)
 
 print("\n结果：%d PASS / %d FAIL" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.15"
+__version__ = "1.30.16"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -1081,6 +1081,13 @@ SYSTEM_PROMPT = (
     "未经证实」如实转述——把各方各说了什么、谁据此下了什么结论分开写清，并显式点明「该因果仅为"
     "当事人说法，不能据此证明」；绝不能把它写成「甲的动作印证了乙提前知情」这种已成立的因果结论，"
     "也不能省略「未经证实」的定性。多方互相阴阳、挖苦的对话，只陈述发言事实，不替读者认定谁对谁错。\n"
+    "8d. **语法、指代与极性（硬性）**：每一条观点必须是「**谁 + 对什么 + 明确立场/依据**」的直陈句。"
+    "① 禁止「若/如果 + 指 + 其」这类嵌套条件加代词，指代必须写实名或 SN 编号——"
+    "反例「cicada 称若 Fish 指 SN41 下跌无人承接，或与市场担忧其卖出剩余 Alpha 有关」，"
+    "正例「Fish 说没人抄底；cicada 回应：如果 Fish 指的是 SN41，可能是大家预期 5gurle 会卖掉剩余 Alpha」。"
+    "② 不得把「预期某人将卖出」写成「担忧其卖出」——主体和时态都不能丢；"
+    "③ 原文是反问/玩笑/否定的，极性不得反转（nobody bought the dip 只能写「无人抄底」，不能写成「有人抄底」）；"
+    "④ 回应者的观点不能安到被回应者头上；⑤ 不确定就写「原句未点名 SN41」，不许用「其/他/对方」跨句猜指代。\n"
     "9. **全文表述一致**：同一事实在「必读重点」「子网动向」「人物观点」等各小节中的定性必须一致，不得一处说「疑似跑路」、另一处说「已确认转型」。\n"
     "10. **宁可少写，不许补全**：信息不足时写「原文未提及」，绝不用推测填补空白；推测内容必须显式标注「（推测）」，且不得出现在「必读重点」里。\n"
     "11. **输出前自检**：逐条回看自己写的每一句，删除所有无法在原文找到依据的句子；"
@@ -1302,6 +1309,10 @@ VERIFY_PROMPT = (
     "时间带「次日」前缀的消息属于**下一天（今晨）**，被写成总结日事件的，改标「今晨」或删除。\n"
     "7. **共现拼关联**：初稿把「某公司/某事件」和「某子网」绑成投资、加持、合作、因果的，"
     "回原文确认有没有一句话直接说明；只是同一天被提到，就改成并列陈述或删掉关联词。\n"
+    "8. **语法、指代与极性**：逐条把「谁 + 对什么 + 什么立场/依据」补齐；"
+    "发现「若/如果 + 指 + 其」「担忧其卖出」这类主语或指代不明的句子，必须回原文改成实名直陈句，"
+    "不得原样保留。反问、玩笑、否定句核对极性，禁止把「无人抄底」写成「有人抄底」、"
+    "把「预期某人卖出」写成「其已卖出」。回应者的观点不得安到被回应者头上。\n"
     "\n【输出要求】只输出修正后的四个小节：🔥 必读重点 / 👥 重要人物观点 / 📎 其他细节 / 💡 一句话总结；"
     "篇幅**不得超过 1200 字、且不得比初稿更长**（只有上限，没有下限；内容少就短）——纠错只能「改写或删除」，不许新增句子、不许补细节、不许加总结段；"
     "不要输出核对说明、不要写「已修改」之类的话；**不确定的内容宁可删除，也不要保留猜测**。"
@@ -1332,21 +1343,38 @@ def polish_digest(cfg, text_block, draft, verify_prompt=None, sanitize_fn=None):
         return draft
     clean = sanitize_fn or sanitize_digest
     try:
-        fixed = call_llm(cfg, text_block + "\n\n【日报初稿】\n" + draft,
-                         system_prompt=verify_prompt or VERIFY_PROMPT)
-        fixed = clean(fixed or "")
+        vp = verify_prompt or VERIFY_PROMPT
+        payload = text_block + "\n\n【日报初稿】\n" + draft
+        fixed = clean(call_llm(cfg, payload, system_prompt=vp) or "")
         n = len(re.sub(r"\s", "", fixed))
         base = len(re.sub(r"\s", "", draft))
         # 下限只防「校对把稿子删成残篇」，与「不设字数下限」不冲突：
         # 用户要的是不注水，不是允许整篇丢内容。所以门槛设在初稿的 45%，
         # 低于这个比例多半是模型砍掉了整节内容，属于失败而非精简。
-        if n < max(200, int(base * 0.45)):
-            log("校对稿大幅缩水（%d 字，初稿 %d 字），视为校对失败，保留初稿" % (n, base))
-            return draft
+        min_n = max(200, int(base * 0.45))
+        if n < min_n:
+            # kimi-k3.1-pro 实测有过校对轮只回十几个字（如「无需修改」），
+            # 直接保留初稿等于放弃纠错。先用更明确的指令重试一次，仍失败才回退。
+            log("校对稿大幅缩水（%d 字，初稿 %d 字），用严格指令重试一次…" % (n, base))
+            retry_vp = (vp + "\n\n【上一轮输出过短，已判为失败】这次必须直接输出修正后的完整日报正文"
+                        "（四个小节、标题+要点），不要写「无需修改」「已核对」等说明，"
+                        "不要只输出标题或结论。")
+            try:
+                fixed2 = clean(call_llm(cfg, payload, system_prompt=retry_vp) or "")
+                n2 = len(re.sub(r"\s", "", fixed2))
+                if n2 >= min_n:
+                    fixed, n = fixed2, n2
+                    log("校对重试成功（%d 字）" % n2)
+                else:
+                    log("校对重试仍只有 %d 字，保留初稿" % n2)
+                    return draft
+            except Exception as e2:
+                log("校对重试失败（保留初稿）：%s" % e2)
+                return draft
         if base and n > base * 1.08:
             log("校对稿变成 %d 字（初稿 %d 字），超过 8%% 视为扩写跑偏，保留初稿" % (n, base))
             return draft
-        log("校对完成：数字/人物-子网归属/定性/英文 已按原文复核（%d 字）" % n)
+        log("校对完成：数字/人物-子网归属/定性/英文/歧义 已按原文复核（%d 字）" % n)
         return fixed
     except Exception as e:
         log("校对失败（保留初稿继续推送）：%s" % e)
@@ -1384,7 +1412,7 @@ def compress_digest(cfg, digest, lo, hi, system_prompt=None, sanitize_fn=None, c
         return digest
     clean = sanitize_fn or sanitize_digest
     cut = cut_hint or ("先砍最次要的整条要点（优先 📎 其他细节 → ⚠️ 风险汇总 → 👥 人物观点），"
-                       "再把保留的每条压到最短能说清的长度；🔥 核心趋势、全部小节标题、"
+                       "再把保留的每条压到最短能说清的长度；🔥 必读重点、全部小节标题、"
                        "所有 SN 编号/数字/人名必须保留。")
     cur = digest
     for _attempt in range(max(1, int(rounds))):
@@ -1822,7 +1850,13 @@ def _unstick_sections(text):
     # 标题本身可能带加粗：`**📎 其他细节**`，开头这两个星号要一起吃掉
     pat = re.compile(r"(\*{0,2}[%s])\s*(%s)" % (_SEC_EMOJI, words))
     out = []
+    canonical = re.compile(r"^\*\*[%s][\uFE0F]*\s+(%s)" % (_SEC_EMOJI, words))
     for ln in text.split("\n"):
+        # 已经是规范标题（emoji 的变体选择符紧跟其后）就不要再拆：
+        # `**⚠️ 风险汇总**` 曾在这里被误拆成 `**⚠` + `**️ 风险汇总**`
+        if canonical.match(ln.strip()):
+            out.append(ln)
+            continue
         m = pat.search(ln)
         if not m or m.start() == 0 or not ln[:m.start()].strip():
             out.append(ln)
@@ -1919,6 +1953,41 @@ def strip_length_tags(text):
     return s
 
 
+def _normalize_daily_headings(text):
+    """日报标题确定性归一：模型压缩/校对把四板块写歪时改回规范写法。
+
+    实测缺陷（2026-11-30，kimi-k3.1-pro 压缩轮）：
+      - `🔥 核心趋势` 混进了日报（周报标题串台，压缩提示词里曾误写这个）；
+      - `⚠` 单独成行，下一行变成 `**️ 风险汇总**`（emoji 与加粗标题被拆开）。
+    只改日报专属形态；周报的 `🔥 本周核心趋势` 原样保留。
+    """
+    if not text:
+        return text
+    lines = text.split("\n")
+    out, i = [], 0
+    while i < len(lines):
+        s = lines[i].strip()
+        # 拆行的 ⚠（单独一行） + 隔若干空行后的 **️ 风险汇总** → 合并成规范标题
+        if s and re.fullmatch(r"⚠[\uFE0F]*", s):
+            j = i + 1
+            while j < len(lines) and not lines[j].strip():
+                j += 1
+            if j < len(lines) and "风险汇总" in lines[j] and "**" in lines[j]:
+                out.append("**⚠️ 风险汇总**")
+                i = j + 1
+                continue
+        out.append(lines[i])
+        i += 1
+    txt = "\n".join(out)
+    # 日报首节标题：`🔥 核心趋势` / `**🔥 核心趋势**` → `**🔥 必读重点**`
+    # （周报写的是「本周核心趋势」，不匹配本正则）
+    txt = re.sub(r"(?m)^\*{0,2}🔥?\s*核心趋势\*{0,2}[ \t]*$",
+                 "**🔥 必读重点**", txt)
+    # 标题内只剩变体选择符的残缺加粗：`**️ 风险汇总**`
+    txt = re.sub(r"(?m)^\*\*[\uFE0F\s]*风险汇总\*\*$", "**⚠️ 风险汇总**", txt)
+    return txt
+
+
 def sanitize_digest(text):
     """删除日报中不应出现的板块（潜力观察 / 重点子网动向），返回清洗后的文本。"""
     if not text:
@@ -1940,10 +2009,31 @@ def sanitize_digest(text):
     txt = strip_length_tags(txt)
     txt = reduce_english(txt)
     txt = dedupe_bullets(txt)
+    txt = _normalize_daily_headings(txt)
     txt = _tidy_layout(txt)
     if dropped:
         log("结构清洗：已剔除多余板块 %s" % "、".join(dropped))
     return txt
+
+
+def _looks_like_daily_body(text):
+    """判断模型返回的是不是一份完整日报正文（防止元说明/思考过程被当正文推送）。
+
+    2026-12-01 事故：kimi-k3.1-pro 在反馈重总结时只回了
+    「先读当日消息与反馈，定位…再按正确主体改写日报。」39 个 token，
+    后续流程没有闸门，直接把这句操作说明推到了飞书和 TG。
+    """
+    s = re.sub(r"\s", "", text or "")
+    if len(s) < 150:
+        return False
+    marks = ("必读重点", "重要人物观点", "人物观点", "其他细节", "一句话总结")
+    return sum(1 for w in marks if w in s) >= 2
+
+
+def _retry_generation_prompt(system_prompt):
+    return (system_prompt + "\n\n【上一轮没有输出完整日报正文，只输出了说明/指令或残篇】"
+            "这次必须直接输出四个小节的完整日报正文（🔥 必读重点 / 👥 重要人物观点 / "
+            "📎 其他细节 / 💡 一句话总结），不要写任何操作说明、思考过程或「已修改」之类的话。")
 
 
 def sanitize_chat(text):
@@ -2483,8 +2573,14 @@ def compare_profiles(cfg):
 
 def generate_digest(cfg_i, text_block, system_prompt, items, tag=""):
     """一次完整成稿：生成 -> 结构清洗 -> 校对轮 -> 归属兜底清洗。对比模式下每个模型各跑一遍。"""
-    digest = call_deepseek(cfg_i, text_block, system_prompt=system_prompt)
-    digest = sanitize_digest(digest)
+    digest = sanitize_digest(call_deepseek(cfg_i, text_block, system_prompt=system_prompt))
+    if not _looks_like_daily_body(digest):
+        log("%s正文闸门：生成结果像元说明/残篇（%d 字），用严格指令重试一次…"
+            % (tag, len(re.sub(r"\s", "", digest or ""))))
+        digest = sanitize_digest(call_deepseek(
+            cfg_i, text_block, system_prompt=_retry_generation_prompt(system_prompt)))
+        if not _looks_like_daily_body(digest):
+            raise RuntimeError("%s模型连续两次未输出完整日报正文，拒绝推送" % tag)
     digest = polish_digest(cfg_i, text_block, digest)
     digest = compress_digest(cfg_i, digest, 0, 1200)
     digest, _ = scrub_unsupported_links(digest, items)
@@ -4041,8 +4137,14 @@ def resummarize_with_feedback(cfg, day_str, feedback, targets=None):
     text_block = _build_full_text_block(cfg, channel_name, day_str, items)
     sys_p = SYSTEM_PROMPT + (FEEDBACK_HINT % feedback)
     log("按用户反馈重总结（%s，%d 条消息）：%s" % (day_str, len(items), feedback[:80]))
-    digest = call_deepseek(cfg, text_block, system_prompt=sys_p)
-    digest = sanitize_digest(digest)
+    digest = sanitize_digest(call_deepseek(cfg, text_block, system_prompt=sys_p))
+    if not _looks_like_daily_body(digest):
+        log("反馈重总结正文闸门：生成结果像元说明/残篇（%d 字），用严格指令重试一次…"
+            % len(re.sub(r"\s", "", digest or "")))
+        digest = sanitize_digest(call_deepseek(
+            cfg, text_block, system_prompt=_retry_generation_prompt(sys_p)))
+        if not _looks_like_daily_body(digest):
+            raise RuntimeError("反馈重总结连续两次未输出完整日报正文，拒绝推送（原报告未被覆盖）")
     digest = polish_digest(cfg, text_block, digest)
     digest = compress_digest(cfg, digest, 0, 1200,
                              sanitize_fn=lambda s: strip_length_tags(s))

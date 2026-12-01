@@ -31,7 +31,7 @@ def check(name, cond, detail=""):
 
 # ------------------------------------------------ 1) 版本号
 print("== 1) 版本号 ==")
-check("v1.30.17", P.__version__ == "1.30.17", P.__version__)
+check("v1.30.17+", tuple(int(x) for x in P.__version__.split(".")) >= (1, 30, 17), P.__version__)
 
 # ------------------------------------------------ 2) 热度解析
 print("== 2) 热度解析（_parse_engagement）==")
@@ -158,7 +158,7 @@ check("未抓到评论标注", "评论内容未能核实（共 N 条）" in sp)
 # ------------------------------------------------ 7) 规则文档 v1.27
 print("== 7) 规则文档 ==")
 rule = open(r"E:\子网投研档案\DTAO日报项目-规则文档.md", encoding="utf-8").read()
-check("文档版本 v1.27", "- **版本**：v1.27" in rule)
+check("文档版本 >= v1.27", any("- **版本**：v1.%d" % n in rule for n in range(27, 40)))
 check("四要素规则", "推文四要素（v1.27 硬性" in rule)
 check("热度字段写入规则", "views/replies/likes/retweets/quotes/bookmarks" in rule)
 

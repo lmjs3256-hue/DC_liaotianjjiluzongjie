@@ -175,6 +175,69 @@ def extract_conflicts(digest):
     return "\n".join(body).strip(), conflicts
 
 
+# 模型（尤其 kimi-k3.1-pro）偶尔把 planning/思考过程当正文吐出来，
+# 形如「让我先全面分析输入数据…关键要点分析：1. …让我开始构建报告。关于const的重要发言：…」。
+# 这段通常夹在「⚠️ 待人工确认」专区之后、第一个真实板块标题之前。
+_THINK_MARKERS = (
+    "让我先", "让我开始", "我需要仔细", "我需要先", "关键要点分析", "让我组织内容",
+    "首先，我需要", "接下来我", "下面我将", "我将按照", "分析输入数据", "理解关键信息",
+    "严格遵循以下", "构建报告", "开始生成", "思考过程",
+)
+# 正文章节标题（不含 ⚠️ 冲突专区——它在最前面，若算进来思考段就删不掉了）
+_REAL_SECTION_RE = re.compile(r"^\*\*(🔥|🧩|👀|💡|📌|📢)")
+
+
+def _looks_like_community_body(text):
+    """判断生成结果是不是一份完整社区日报正文（防元说明/残篇被当正文推送）。
+
+    2026-12-02 事故：kimi-k3.1-pro 在社区日报偶发只回 37 token 的元说明
+    （「我已将当日715条命中消息梳理成…」），社区日报走 call_llm 直接生成、
+    没有 DC 日报那道正文闸门，残篇被直接推送到飞书和 TG。
+    """
+    s = re.sub(r"\s", "", text or "")
+    if len(s) < 150:
+        return False
+    marks = ("社区热点", "子网动态", "人物与观点", "一句话总结")
+    return sum(1 for w in marks if w in s) >= 2
+
+
+def _community_retry_prompt(system_prompt):
+    return (system_prompt + "\n\n【上一轮没有输出完整日报正文，只输出了说明或残篇】"
+            "这次必须直接输出四个小节的完整社区日报正文（🔥 社区热点 / 🧩 子网动态 / "
+            "👀 人物与观点 / 💡 一句话总结），不要写任何「我已梳理」「开始构建」之类的操作说明。")
+
+
+def strip_thinking_preamble(digest, log=print):
+    """删除混进正文的 planning 思考段（保留开头的「⚠️ 待人工确认」专区）。
+
+    只删「思考标志行」到「第一个真实板块标题」之间的连续区块，命中即删、不误伤正文。
+    """
+    if not digest:
+        return digest
+    lines = digest.splitlines()
+    # 找第一个真实板块标题位置
+    first_sec = next((i for i, ln in enumerate(lines) if _REAL_SECTION_RE.match(ln.strip())), -1)
+    if first_sec < 0:
+        return digest
+    # 思考段：从某行命中标志开始，到 first_sec 之前结束
+    start = -1
+    for i in range(first_sec):
+        s = lines[i].strip()
+        if any(mk in s for mk in _THINK_MARKERS):
+            start = i
+            break
+    if start < 0:
+        return digest
+    # 往前吃掉紧邻的空行，避免留下空洞；但保留「⚠️ 待人工确认」专区（含其下的解释行）
+    while start > 0 and not lines[start - 1].strip():
+        start -= 1
+    removed = lines[start:first_sec]
+    if not any(x.strip() for x in removed):
+        return digest
+    log("元说明清洗：删除正文前 %d 行 planning 思考过程（如「让我先分析…」）" % len(removed))
+    return "\n".join(lines[:start] + lines[first_sec:])
+
+
 def strip_name_dump(digest, log=print):
     """清理「人名堆砌串」垃圾行。
 
@@ -364,12 +427,18 @@ COMMUNITY_SYSTEM_PROMPT = (
     "**🧩 子网动态**（**按 SN 分组**：每个有实质消息的子网写一块，格式「**SN53 Engy**（N 条）」"
     "下接 1-3 条要点；子网名以输入里的名称对照为准，查不到就只写编号，不要编名字。"
     "按消息量与重要性排序，只写有价值的前若干个，不必全部列出）\n"
-    "**👀 人物与观点**（逐个点名当天所有发言人，格式「**人名**：做了什么/说了什么（平台）」；"
+    "**👀 人物与观点**（逐个点名当天所有发言人，格式「**人名**（平台/频道）：回复/转推谁 + 做了什么/说了什么」；"
     "人名一律用输入里的显示名（如 `const`、`p383`），**禁止**写 `xxx@handle`、"
-    "`名字_数字`、`备注:` 这类账号/辨识码后缀；"
-    "**const 必须单列**：只写他当天与本子网相关的发言/转推/回复，"
-    "每条提炼成一句「const 转推 @谁：内容要点」「const 回复 @谁：内容要点」"
-    "「const 表示：内容要点」，写清对象与他说了什么，不贴原始链接、不照抄全文；"
+    "`名字_数字`、`备注:` 这类账号/辨识码后缀；\n"
+    "　**人物观点三要素（v1.30.18 硬性，缺一即错）**：输入每条人名后带 `（平台简写·频道·回复对象）`，"
+    "写观点时必须落实——①**平台**：`(X)`/`(dc)`/`(tg)` 紧跟人名或句末，不得省略；"
+    "②**回复/转推对象**：输入标了「回复/转推@谁」的，必须写「回复 @谁：…」「转推 @谁：…」"
+    "「针对 @谁 的观点…」，点名对象和他说了什么，禁止写成没有对象的「某人表示：…」空壳句；"
+    "③**Discord 子网频道**：输入标了「SNxx频道」的，必须写「在 SNxx 频道表示/回复」，"
+    "让看报告的人知道这条观点出自哪个子网频道；输入没标频道的不许编造。\n"
+    "　**const 必须单列**：只写他当天与本子网相关的发言/转推/回复，"
+    "每条提炼成一句「const（平台/频道）转推 @谁：内容要点」「const（平台/频道）回复 @谁：内容要点」"
+    "「const（平台/频道）表示：内容要点」，写清平台、频道、对象与他说了什么，不贴原始链接、不照抄全文；"
     "与 subnet 无关的日常发言不列。其他满足「有动态且跟 Bittensor 相关」的人一律列人名+消息要点，"
     "不做重要性筛选；确实无人发言才写「无」）\n"
     "　用户名写法：输入里 `<>` 内已是规范显示名（备注名优先，如 `const`、`p383`），**直接用、不要改**；"
@@ -411,6 +480,14 @@ COMMUNITY_SYSTEM_PROMPT = (
     "scoring→评分、operator→运营方、agent→智能体。\n"
     "- 输出前逐条自检：每一行的英文单词逐一核对，只有上面白名单里的能留下，"
     "其余全部译成中文。宁可译成大白话，也不许留英文原句凑数。\n"
+    "- **翻译要信达雅，禁止生硬直译导致词不达意（v1.30.18 硬性）**：译英文发言要贴合语境、"
+    "传达真实含义，不能逐词硬译出中文里语义过重/有歧义/读不通的词。英文习语、比喻、"
+    "程度副词要按中文习惯意译，宁可写成通顺大白话也不许留「翻译腔」。"
+    "反面案例：`make dtao investing less painful` 硬译成「降低 dTAO 投资痛苦」——"
+    "「痛苦」在中文里语义过重且词不达意，原意是**缓解投资 dTAO 的顾虑/风险、降低亏损焦虑**，"
+    "应写「缓解 dTAO 投资顾虑的临时补贴」「降低投资 dTAO 风险的临时补贴」这类通顺表述。\n"
+    "- 输出前逐条自检：把每条译文当中文读一遍，凡是「投资痛苦」「降低痛苦」这类生硬直译、"
+    "或读起来不像人话的词组，一律改成符合中文表达习惯的意译。\n"
     "\n"
     "【排版与篇幅（飞书/TG 双平台通用）】\n"
     "- 关键主体 **加粗**：人物、**SN编号/子网名**、代币、事件、关键数字。\n"
@@ -452,6 +529,75 @@ def _clean(s, n=MAX_MSG_CHARS):
 _DECOR_RE = re.compile(r"[\u0370-\u03ff\u2190-\u2bff\U0001f000-\U0001faff\ufe0f\u200d]")
 
 
+# dtt 的 Discord author 形如「真人名,备注:频道标识」：
+#   - 数字备注（25 / 114 / 63,48 / 12&89）是**子网频道号**，不是人名（v1.30.18 修正）；
+#   - 人名/别名备注（const / iuac / rrik / Kat）才是显示名。
+# 规则文档第 29 行本就写明「频道标签不是人名，取逗号前真人名」，旧代码黑名单漏了数字。
+_NOTE_IS_CHANNEL_RE = re.compile(r"^[\d]+([,&][\d]+)*$")
+
+
+def _author_note(author):
+    """拆 dtt author → (真人名部分, 备注部分)。无备注时备注为 ''。
+
+    备注可能是多频道号（`qbittensorlabs,备注:63,48`），也可能含真实人名
+    （`consttt,备注:const`）。这里让备注吃到字符串结尾，再按「是否全为频道号」
+    决定归属；人名部分固定取第一个逗号前。
+    """
+    a = (author or "").strip()
+    m = re.search(r"备注[:：]\s*(.+)$", a)
+    if m:
+        head = re.split(r"[,，]", a, 1)[0].strip()
+        return head, m.group(1).strip()
+    return a, ""
+
+
+def _parse_channel(e):
+    """从 dtt 事件解析「发言所在频道」标注。
+
+    优先 author 备注里的数字频道号（实测最贴近发言所在频道），
+    其次 sourceUrl 频道 ID（无法映射成 SN 号时返回空，不编造），
+    最后 messages 的 sn 归属兜底。返回形如 'SN25频道' / 'SN63/48频道' 或 ''。
+    人名型备注（const/iuac/rrik/Kat）不当频道。
+    """
+    plat = str(e.get("platform") or "").lower()
+    head, note = _author_note(e.get("author"))
+    if note and _NOTE_IS_CHANNEL_RE.match(note):
+        nums = re.findall(r"\d+", note)
+        if nums:
+            return "SN%s频道" % "/".join(nums)
+    # Discord 人名型备注（无频道号）：用 sn 归属兜底标注，明确是「归属」而非发言频道
+    if plat == "discord":
+        sn = e.get("sn") or []
+        if sn:
+            return "SN%s频道(归属)" % "/".join(str(x) for x in sn[:2])
+    return ""
+
+
+def _reply_target(e):
+    """提取回复/转推对象。原文 `RT @xxx:` / 开头 `@xxx` / `回复 @xxx` → '@xxx'；无则 ''。"""
+    c = (e.get("content") or "").strip()
+    m = re.match(r"(?i)^(?:RT\s+)?@([A-Za-z0-9_]{2,30})\b", c)
+    if m:
+        return "@" + m.group(1)
+    return ""
+
+
+def _input_meta(e):
+    """输入行里跟在人名后的元数据标注：平台简写 + 频道 + 回复对象。
+
+    返回形如 '（X）' / '（dc·SN25频道·回复@xxx）'，供模型写人物观点三要素。
+    """
+    bits = []
+    bits.append(_plat_short(e.get("platform")))
+    ch = _parse_channel(e)
+    if ch:
+        bits.append(ch)
+    rt = _reply_target(e)
+    if rt:
+        bits.append("回复/转推" + rt)
+    return "（%s）" % "·".join(bits) if bits else ""
+
+
 def _display_author(author, cfg=None):
     """取简洁显示名：备注名优先，去掉账号后缀/辨识码/emoji/希腊字母装饰。
 
@@ -468,14 +614,16 @@ def _display_author(author, cfg=None):
     用户要求：人名要简单，直接用备注名/显示名，不要原始账号名和装饰符号。
     """
     a = (author or "").strip()
-    m = re.search(r"备注[:：]\s*([^,，\s]+)", a)
-    if m:
-        note = m.group(1).strip()
-        # 备注是频道名（dtao/rrik…）而非人名 → 取逗号前的真实人名，避免多人被合并成 dtao
-        if note.lower() in _CHANNEL_TAG_NOTES:
-            a = re.split(r"[,，]", a, 1)[0].strip()
+    head, note = _author_note(a)
+    if note:
+        # 备注是频道标签（dtao/rrik…）而非人名 → 取逗号前的真实人名，避免多人被合并成 dtao。
+        # 数字备注（25/114/63,48…）沿用 v1.27.3「备注名优先」规则仍作显示名；
+        # 其对应的子网频道由 _parse_channel() 在输入行单独标注，两者互不干扰。
+        first_note = re.split(r"[,，]", note)[0].strip()
+        if first_note.lower() in _CHANNEL_TAG_NOTES:
+            a = head
         else:
-            return _simplify_name(note)
+            return _simplify_name(first_note)
     a = a.split("@")[0].strip()          # 显示名@账号 → 取显示名
     a = re.sub(r"_\d{2,6}$", "", a).strip()  # 名字_辨识码 → 取名字
     name = _simplify_name(a)
@@ -581,7 +729,9 @@ def build_input(payload, cfg=None):
             plat = PLAT_CN.get(e.get("platform"), e.get("platform") or "未知")
             author = _clean(_display_author(e.get("author"), cfg), 40)
             content = _clean(e.get("content"))
-            line = "- [%s][%s] <%s> %s" % (tstr, plat, author, content)
+            # v1.30.18：输入层显式带「平台简写 + 频道 + 回复对象」，供人物观点三要素。
+            meta = _input_meta(e)
+            line = "- [%s][%s] <%s>%s %s" % (tstr, plat, author, meta, content)
             lines.append(line)
             sn_lines.append(line)
             sn_plats.add(plat)
@@ -609,7 +759,7 @@ def build_input(payload, cfg=None):
             tstr = datetime.datetime.fromtimestamp(t / 1000, TZ).strftime("%H:%M") if t else "??:??"
             plat = PLAT_CN.get(e.get("platform"), e.get("platform") or "未知")
             author = _clean(_display_author(e.get("author"), cfg), 40)
-            lines.append("- [%s][%s] <%s> %s" % (tstr, plat, author, _clean(e.get("content"))))
+            lines.append("- [%s][%s] <%s>%s %s" % (tstr, plat, author, _input_meta(e), _clean(e.get("content"))))
             n += 1
             if n >= MAX_GENERIC:
                 break
@@ -629,9 +779,9 @@ def build_input(payload, cfg=None):
         t = e.get("occurredAt")
         tstr = datetime.datetime.fromtimestamp(t / 1000, TZ).strftime("%H:%M") if t else "??:??"
         plat = PLAT_CN.get(e.get("platform"), e.get("platform") or "未知")
-        key_lines.append("- [%s][%s] <%s>（%s） %s"
+        key_lines.append("- [%s][%s] <%s>（%s）%s %s"
                          % (tstr, plat, _clean(_display_author(e.get("author"), cfg), 40),
-                            _msg_kind(e, cfg), _clean(e.get("content"))))
+                            _msg_kind(e, cfg), _input_meta(e), _clean(e.get("content"))))
     if key_lines:
         lines.append("\n===== 关键人物全部消息（%s：推文/转推/回复逐条列出，日报必须全部体现）====="
                      % "、".join("@" + x for x in key_names))
@@ -659,7 +809,8 @@ def build_input(payload, cfg=None):
         es.sort(key=lambda x: (-_relevance(x, cfg), -(x.get("occurredAt") or 0)))
         cap = 3 if any(_key_author_hit(x, cfg) for x in es) else 1
         for e in es[:cap]:
-            all_lines.append("- <%s> %s" % (_clean(author, 30), _clean(e.get("content"), 120)))
+            all_lines.append("- <%s>%s %s" % (_clean(author, 30), _input_meta(e),
+                                              _clean(e.get("content"), 120)))
     if all_lines:
         lines.append("\n===== 当日全部人物与消息（%d 位发言人，%d 条代表发言；"
                      "已剔除 %d 条与 Bittensor 无关的噪声）=====\n"
@@ -778,6 +929,27 @@ def enforce_chinese(cfg, digest, log=print):
     return digest, stats
 
 
+# 生硬直译修正（v1.30.18）：这些是模型反复犯的「逐词硬译、词不达意」短语，
+# 提示词已要求意译，但确定性兜底保证即使模型照犯也不会把走样译文推给用户。
+_HARD_TRANSLATION_FIX = [
+    (re.compile(r"降低\s*dTAO\s*投资痛苦"), "缓解 dTAO 投资顾虑"),
+    (re.compile(r"降低\s*dTAO\s*投资的?痛苦"), "缓解 dTAO 投资顾虑"),
+    (re.compile(r"投资痛苦"), "投资顾虑"),
+    (re.compile(r"减轻\s*dTAO\s*投资痛苦"), "缓解 dTAO 投资顾虑"),
+]
+
+
+def fix_hard_translation(text, log=print):
+    """修正已知的「生硬直译、词不达意」短语，返回 (文本, 修正条数)。"""
+    n = 0
+    for pat, repl in _HARD_TRANSLATION_FIX:
+        text, k = pat.subn(repl, text)
+        n += k
+    if n:
+        log("翻译兜底：修正 %d 处生硬直译（如「投资痛苦」→「投资顾虑」）" % n)
+    return text, n
+
+
 def _out_dir(cfg=None):
     d = (cfg or {}).get("community_output_dir") or "exports/community"
     return d if os.path.isabs(d) else os.path.join(HERE, d)
@@ -814,6 +986,16 @@ def run_community_day(cfg, day_str, log=print, push=True):
     gen_cfg = dict(cfg)
     gen_cfg["deepseek_max_tokens"] = max(int(cfg.get("deepseek_max_tokens", 2500) or 2500), 8000)
     digest = P.call_llm(gen_cfg, text_block, system_prompt=COMMUNITY_SYSTEM_PROMPT)
+    # 正文闸门（v1.30.18）：社区日报走 call_llm 直生，没有 DC 日报那道闸门。
+    # kimi-k3.1-pro 偶发只回几十 token 的元说明（「我已将…梳理成日报」），
+    # 早前没有闸门直接把残篇推到了飞书/TG。这里严格指令重试一次，仍失败则拒绝推送。
+    if not _looks_like_community_body(P.sanitize_digest(digest)):
+        log("社区日报正文闸门：生成结果像元说明/残篇（%d 字），严格指令重试一次…"
+            % len(re.sub(r"\s", "", digest or "")))
+        digest = P.call_llm(gen_cfg, text_block,
+                            system_prompt=_community_retry_prompt(COMMUNITY_SYSTEM_PROMPT))
+        if not _looks_like_community_body(P.sanitize_digest(digest)):
+            raise RuntimeError("社区日报模型连续两次未输出完整正文，拒绝推送（保留上次报告）")
     # 注意：这里**不调用** polish_digest / compress_digest —— 那两个函数内置 DC 日报的
     # 「必读重点/人物观点/其他细节」板块规范化，会把社区日报的「社区热点/子网动态」改写掉。
     # 社区日报用自己的提示词控结构，只做基础清洗。
@@ -824,6 +1006,13 @@ def run_community_day(cfg, day_str, log=print, push=True):
     digest, en_stats = enforce_chinese(cfg, digest, log=log)
     if en_stats.get("runs_after", 0) > 8:
         log("⚠️ 英文兜底后仍有 %d 处整句英文，请人工复核（可能多为专有名词）" % en_stats["runs_after"])
+    # 兜底：修正「投资痛苦」这类生硬直译、词不达意的译法（v1.30.18）
+    digest, _ = fix_hard_translation(digest, log=log)
+    # 兜底：删除模型混入正文的 planning 思考段（主生成轮/翻译轮都可能引入）
+    digest = strip_thinking_preamble(digest, log=log)
+    # 最后一道闸门：清洗链（尤其翻译轮）也可能把完整日报翻成残篇，落盘/推送前必须校验。
+    if not _looks_like_community_body(digest):
+        raise RuntimeError("社区日报清洗后正文不完整（不足 150 字或板块缺失），拒绝落盘/推送，保留上次报告")
 
     # 3) 交叉核对：把散落在正文各处的「待人工确认」抽出来，置顶成独立专区。
     #    之前只在顶部写一句泛泛提示、冲突仍埋在长文条目里，群里根本看不见；

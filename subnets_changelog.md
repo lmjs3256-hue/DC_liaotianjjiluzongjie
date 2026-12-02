@@ -158,3 +158,15 @@
 - 业务变更：SN99 Axonry
 - 改名：SN109 Unknown（旧名：Finsight）
 - 业务变更：SN109 Unknown
+
+## 2026-11-30
+- 改名：SN7 Tensorader（旧名：Allways）
+- 业务变更：SN7 Tensorader
+- 改名：SN35 TTedu（旧名：Unknown）
+- 业务变更：SN35 TTedu
+- 改名：SN113 Elo（旧名：Unknown）
+- 业务变更：SN113 Elo
+- 改名：SN114 Bitts（旧名：SOMA）
+- 业务变更：SN114 Bitts
+- 新增：SN129 Microtensor
+- 新增：SN130 Unknown

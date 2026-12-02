@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.18"
+__version__ = "1.30.21"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -729,14 +729,29 @@ NOISE = re.compile(r"^(\s*(https?://\S+\s*)+|(\:\w+:\s*)+|(\[(?:attachment|embed
 BARE_SN = re.compile(r"(?<![\w.:/%])([1-9]|[1-9]\d|1\d\d|2[0-4]\d|25[0-6])(?![\w.:%])")
 
 def is_substantive(content):
+    """判断是否实质消息。
+
+    v1.30.20（用户硬规则「凡提到子网的都不能被过滤掉，哪怕只有一句话」）：
+    - **带链接不再一票否决**。旧版 `if "http" in content: return False` 把
+      「SN23 官推 Trishool Betalist 开放… https://x.com/...」这类**正文有实质内容**
+      的消息整条丢弃——正文讲的是产品发布，却因为附了链接被判为水聊。
+      改为先剥离 URL / @mention，再对正文判断；URL 里的长串数字也不会被 BARE_SN 误认。
+    - **裸子网号在正文里认**：88、118、51 这类只有一句的编号讨论必须保留。
+    - 纯链接（正文为空）仍交给 NOISE / 本函数末尾判空处理，不会因为剥离后为空而误收。
+    """
     if not content:
         return False
     if SUBSTANCE.search(content) or NAMES.search(content) or MEMBERS.search(content):
         return True
-    # 纯数字子网号：只在不像链接的短句里认，避免 URL 里的数字引入噪音
-    if "http" in content.lower() or "@" in content:
+    # 剥离 URL 与 Discord @mention，只对「人话正文」判断，避免链接数字/ID 引入噪音
+    body = re.sub(r"https?://\S+", " ", content, flags=re.I)
+    body = re.sub(r"<@!?\d+>", " ", body)
+    body = re.sub(r"@[\w.]+", " ", body)
+    if not body.strip():
         return False
-    return bool(BARE_SN.search(content))
+    if SUBSTANCE.search(body) or NAMES.search(body) or MEMBERS.search(body):
+        return True
+    return bool(BARE_SN.search(body))
 
 def _msg_time(m, day_date=None):
     """Discord 时间戳是 UTC，转成北京时间显示；跨日补录的消息加「次日」前缀。
@@ -755,12 +770,15 @@ def _msg_time(m, day_date=None):
     return t
 
 
-def extract_substantive(json_path, ctx=2, day_str=None):
+def extract_substantive(json_path, ctx=2, day_str=None, exclude_ids=None):
     """抽出实质消息，并**带上前后各 ctx 条上下文**。
     为什么需要上下文：群聊里大量指代（「2t daily buyback 不值一提」）要结合上一句
     （「61 是不是出事了」）才能判断 2t 指哪个子网；只挑关键词句会把指代关系切断。
     day_str：该文件对应的「总结日」。导出范围可能跨到下一天（昨日 00:00 -> 现在的新规则），
-    下一天的消息在时间前缀上加「次日 」，防止模型把今晨的事写成昨天的事。"""
+    下一天的消息在时间前缀上加「次日 」，防止模型把今晨的事写成昨天的事。
+    exclude_ids：前一日报告已经覆盖过的消息 ID；跨日重叠必须在这里剔除，否则
+    第二天的日报会把昨天写过的凌晨段原样再总结一遍。"""
+    exclude_ids = set(exclude_ids or [])
     with open(json_path, encoding="utf-8") as f:
         data = json.load(f)
     msgs = data.get("messages", [])
@@ -778,6 +796,8 @@ def extract_substantive(json_path, ctx=2, day_str=None):
     # 1) 先标记「实质消息」锚点
     anchor = [False] * n
     for i, m in enumerate(msgs):
+        if m.get("id") in exclude_ids:
+            continue
         c = clean(m)
         if not c or NOISE.match(c):
             continue
@@ -798,7 +818,7 @@ def extract_substantive(json_path, ctx=2, day_str=None):
 
     out = []
     for i, m in enumerate(msgs):
-        if not keep[i]:
+        if not keep[i] or m.get("id") in exclude_ids:
             continue
         c = clean(m)
         if not c or NOISE.match(c):
@@ -1044,6 +1064,10 @@ SYSTEM_PROMPT = (
     "- 数字只留关键的（金额、TAO 数、涨幅、时间窗），次要数字删掉；形容词能删就删。\n"
     "- **精炼不等于省略**：当天发生的子网事件、机制变更、明确质疑、未解答的疑问都必须保留，"
     "只是用更短的话说清；宁可删形容词，也不能丢事实。\n"
+    "- **子网全覆盖（最高优先级，用户硬规则）**：当天消息里**凡是被明确提到的子网编号或子网名，"
+    "哪怕只有一个人说了一句话，也必须在日报里体现**，写清「**谁 + 对哪个子网 + 什么观点/什么事实**」。"
+    "严禁因为「只有一句」「热度低」「是小子网」而合并掉、省略掉、或用「其他子网不表」一笔带过。"
+    "一个子网一条，宁可这条只有 15 字，也不许整条消失。\n"
     "- **压缩禁区（违反即不合格）**：不能为了短把不同时间的独立线索并成一句；"
     "人物的身份/所属子网没有直接原文支持时，删掉归属，只写他讲了什么；"
     "孤立、无上下文的碎片编号（如单独一句「103 capcom」）干脆不写进日报，不许猜它对应谁。\n"
@@ -1314,6 +1338,7 @@ VERIFY_PROMPT = (
     "不得原样保留。反问、玩笑、否定句核对极性，禁止把「无人抄底」写成「有人抄底」、"
     "把「预期某人卖出」写成「其已卖出」。回应者的观点不得安到被回应者头上。\n"
     "\n【输出要求】只输出修正后的四个小节：🔥 必读重点 / 👥 重要人物观点 / 📎 其他细节 / 💡 一句话总结；"
+    "第一行必须直接是正式板块标题，禁止「压缩后稿件/校对稿/修正稿」等阶段标签。"
     "篇幅**不得超过 1200 字、且不得比初稿更长**（只有上限，没有下限；内容少就短）——纠错只能「改写或删除」，不许新增句子、不许补细节、不许加总结段；"
     "不要输出核对说明、不要写「已修改」之类的话；**不确定的内容宁可删除，也不要保留猜测**。"
 )
@@ -1387,13 +1412,16 @@ COMPRESS_PROMPT = (
     "1. 重复信息：同一事件在不同小节重复出现的，只留信息最全的一处；\n"
     "2. 空话与连接词：铺垫句、评价性套话、「值得注意的是」这类填充语；\n"
     "3. 次要细节：不带数字、不带 SN 编号、不影响判断的转述与调侃；\n"
-    "4. 弱信号：只有一个人随口一句、没有后续讨论的碎信息。\n"
+    "4. 弱信号：**但注意——带 SN 编号/子网名的子网线索不是弱信号，一律不许按本条删除**。\n"
     "\n【必须保留】\n"
+    "- **所有子网编号/子网名，哪怕当天只有一人提了一句：必须写清「谁对哪个子网什么观点」，"
+    "一个子网一条，一个都不许删**（用户硬规则，违反即不合格）；\n"
     "- 所有 SN 编号、金额/比例数字、人名与说话人归属；\n"
     "- 原有的全部小节标题，顺序不变，一个小节都不许删；\n"
     "- 事实性结论和风险提示，宁可压缩表述，不许整条砍掉。\n"
-    "\n【输出要求】只输出压缩后的完整稿件：不写说明、不写「已压缩」、不加新句子、"
-    "不改写事实、不调整章节顺序。每条能一句话说完就一句话，一条只说一件事；"
+    "\n【输出要求】只输出压缩后的完整稿件正文：第一行必须直接是正式板块标题，"
+    "不写说明、不写「已压缩」、不写「压缩后稿件/压缩稿/校对稿/修正稿」等阶段标签，"
+    "不加新句子、不改写事实、不调整章节顺序。每条能一句话说完就一句话，一条只说一件事；"
     "**不许在正文里留下任何字数标注**（如「（45-60字）」），那是提示词痕迹，必须删。"
 )
 
@@ -1432,7 +1460,9 @@ def compress_digest(cfg, digest, lo, hi, system_prompt=None, sanitize_fn=None, c
                 % (n, cur, hi, max(n - hi, int(n * 0.15)), cut),
                 system_prompt=system_prompt or COMPRESS_PROMPT,
             )
-            fixed = clean(fixed or "")
+            # 即使调用方传了自定义 sanitize_fn，阶段标签也必须无条件清掉：
+            # 这类标签不是日报正文，正文闸门不能拿它当有效板块计数。
+            fixed = strip_report_meta(clean(fixed or ""))
             n2 = len(re.sub(r"\s", "", fixed))
             if n2 >= n:
                 log("压缩稿未变短（%d → %d 字），改用机械裁剪兜底" % (n, n2))
@@ -1512,18 +1542,45 @@ def trim_to_limit(digest, hi, log_fn=None):
         b = sec_of(name)
         if not b or any(k in b["title"] for k in _TRIM_KEEP):
             continue
-        # 先逐条删（末尾的通常最琐碎），至少留 1 条
+        # 先逐条删（末尾的通常最琐碎），至少留 1 条。
+        # v1.30.20：带 SN 编号的条目是「谁对哪个子网什么观点」，用户硬规则要求一条不删——
+        # 优先删不带编号的条目；万不得已只剩带编号条目时宁可超限也不删（后面有覆盖兜底）。
         while _nchars(rebuild()) > hi:
             idx = [i for i, ln in enumerate(b["lines"])
                    if ln.strip().startswith(("-", "•", "*"))]
-            if len(idx) <= 1:
+            plain = [i for i in idx if not _SN_IN_TEXT.search(b["lines"][i])]
+            if plain:
+                b["lines"].pop(plain[-1])
+            elif len(idx) > 1:
+                # 全是带编号条目：只删**编号重复出现**的（同一子网有多条时保留一条）
+                seen, dup = set(), []
+                for i in idx:
+                    nums = tuple(sorted({m.group(1) for m in _SN_IN_TEXT.finditer(b["lines"][i])}))
+                    if nums and nums in seen:
+                        dup.append(i)
+                    elif nums:
+                        seen.add(nums)
+                if dup:
+                    b["lines"].pop(dup[-1])
+                else:
+                    break
+            else:
                 break
-            b["lines"].pop(idx[-1])
-            log_fn("机械裁剪：删「%s」末条 → %d 字" % (b["title"], _nchars(rebuild())))
-        # 只剩 1 条还超限，才整节省略
+            log_fn("机械裁剪：删「%s」一条 → %d 字" % (b["title"], _nchars(rebuild())))
+        # 只剩 1 条还超限，才整节省略。但 v1.30.20：带 SN 编号的独苗条目
+        # 是「谁对哪个子网什么观点」，用户硬规则要求保留——这种情况下只删无编号条目，
+        # 宁可超限也不整节删（后面有覆盖兜底，且保信息优先于卡字数）。
         if _nchars(rebuild()) > hi:
-            blocks.remove(b)
-            log_fn("机械裁剪：整节省略「%s」→ %d 字" % (b["title"], _nchars(rebuild())))
+            sn_lines = [ln for ln in b["lines"]
+                        if ln.strip().startswith(("-", "•", "*")) and _SN_IN_TEXT.search(ln)]
+            if sn_lines:
+                keep = [b["lines"][0]] + sn_lines      # 标题 + 带编号条目
+                b["lines"] = keep
+                log_fn("机械裁剪：「%s」保留带 SN 编号的 %d 条（宁可超限不删）"
+                       % (b["title"], len(sn_lines)))
+            else:
+                blocks.remove(b)
+                log_fn("机械裁剪：整节省略「%s」→ %d 字" % (b["title"], _nchars(rebuild())))
 
     # ---- 2) 仍超限，再动主干板块（必读重点），同样逐条删、至少留 1 条 ----
     for name in ("必读重点", "本周核心趋势"):
@@ -1537,29 +1594,47 @@ def trim_to_limit(digest, hi, log_fn=None):
                    if ln.strip().startswith(("-", "•", "*"))]
             if len(idx) <= 1:
                 break
-            b["lines"].pop(idx[-1])
-            log_fn("机械裁剪：删「%s」末条 → %d 字" % (b["title"], _nchars(rebuild())))
+            # 同样保护带 SN 编号的条目，优先删无编号的
+            plain = [i for i in idx if not _SN_IN_TEXT.search(b["lines"][i])]
+            if plain:
+                b["lines"].pop(plain[-1])
+            else:
+                b["lines"].pop(idx[-1])
+            log_fn("机械裁剪：删「%s」一条 → %d 字" % (b["title"], _nchars(rebuild())))
 
     # ---- 3) 最后一招：截断超长单条（按句切，保住前几句） ----
+    # v1.30.21：`_TRIM_KEEP` 节（必读重点/一句话总结）也要能截长句，否则压缩模型跑偏
+    # （1374→2270 字）回退原稿后，这些节的长条一行都动不了，导致突破 1200 上限。
+    # 但带 SN 编号的条目优先保——只有其它无编号长条都截完仍超限，才动编号条目，
+    # 且每个编号条目至少留第一句（编号与主语通常在第一句）。
     if _nchars(rebuild()) > hi:
-        for b in blocks:
+        for allow_sn in (False, True):
             if _nchars(rebuild()) <= hi:
                 break
-            if not b["title"] or any(k in b["title"] for k in _TRIM_KEEP):
-                continue
-            for i in range(len(b["lines"]) - 1, -1, -1):
+            for b in blocks:
                 if _nchars(rebuild()) <= hi:
                     break
-                ln = b["lines"][i]
-                if _nchars(ln) < 100:
+                if not b["title"]:
                     continue
-                parts = re.split(r"(?<=[。！？；])", ln)
-                while len(parts) > 1 and _nchars(rebuild()) > hi:
-                    parts.pop()
+                if not allow_sn and any(k in b["title"] for k in _TRIM_KEEP):
+                    continue
+                for i in range(len(b["lines"]) - 1, -1, -1):
+                    if _nchars(rebuild()) <= hi:
+                        break
+                    ln = b["lines"][i]
+                    if _nchars(ln) < 100:
+                        continue
+                    if not allow_sn and _SN_IN_TEXT.search(ln):
+                        continue
+                    parts = [p for p in re.split(r"(?<=[。！？；])", ln) if p.strip()]
+                    if len(parts) <= 1:
+                        continue
+                    # 保住第一句；编号条目最多退到 1 句，无编号条目可继续砍到 1 句
+                    while len(parts) > 1 and _nchars(rebuild()) > hi:
+                        parts.pop()
                     b["lines"][i] = "".join(parts).rstrip()
-                if not b["lines"][i].strip():
-                    b["lines"].pop(i)
-                log_fn("机械裁剪：截断长条 → %d 字" % _nchars(rebuild()))
+                    log_fn("机械裁剪：截断长条（含编号=%s）→ %d 字"
+                           % (bool(_SN_IN_TEXT.search(ln)), _nchars(rebuild())))
 
     return rebuild()
 
@@ -1988,10 +2063,39 @@ def _normalize_daily_headings(text):
     return txt
 
 
+_REPORT_META_LINE = re.compile(
+    r"^\s*[【\[]?\s*(?:压缩后稿件|压缩后的完整稿件|压缩后的完整日报|压缩后的完整周报|"
+    r"修正后的完整日报|修正后的完整周报|校对后的完整日报|校对后的完整周报|"
+    r"完整日报正文|完整周报正文|校对稿|压缩稿|修正稿)[】\]]?\s*[：:]?\s*$",
+    re.I)
+
+
+def strip_report_meta(text):
+    """删除模型把阶段名当标题写进正文的元标签（如「【压缩后稿件】」）。
+
+    起因：2026-12-02 12-01 日报压缩轮把 `【压缩后稿件】` 当第一行输出，
+    `sanitize_digest()` 只清洗板块与字数标注，正文闸门又只看「≥150字+≥2个板块名」，
+    于是这行操作标签被一起推到飞书/TG，看起来像未完成的加工稿。
+    """
+    if not text:
+        return text
+    lines = text.split("\n")
+    out, dropped = [], 0
+    for line in lines:
+        if _REPORT_META_LINE.match(line):
+            dropped += 1
+            continue
+        out.append(line)
+    if dropped:
+        log("元标签清洗：删除 %d 行「压缩后稿件」等阶段标题" % dropped)
+    return "\n".join(out).lstrip("\n")
+
+
 def sanitize_digest(text):
     """删除日报中不应出现的板块（潜力观察 / 重点子网动向），返回清洗后的文本。"""
     if not text:
         return text
+    text = strip_report_meta(text)
     out, skipping, dropped = [], False, []
     for line in text.split("\n"):
         title = _section_title(line)
@@ -2571,8 +2675,224 @@ def compare_profiles(cfg):
     return out if len(out) >= 2 else []
 
 
+# 子网语境词：纯数字候选里带这些词的，基本可确定是子网编号（无需再花一次 LLM 判定）
+_BARE_SN_CTX = re.compile(
+    r"(?i)\b(subnet|sn|dereg\w*|buyback|buy backs?|alpha|emission|validator|miner|"
+    r"pool|liquidit\w*|revenue|kabal|uninvestable|holdings|register\w*|注销|回购|"
+    r"排放|子网|矿工|验证人|持有|创始人|团队|owner)\b")
+# 数字后跟单位/月份 → 明确是数量不是编号，连候选都不算
+_AFTER_UNIT = re.compile(
+    r"(?i)^\s*(m|b|k|t|days?|hours?|tokens?|percent|%|usd|km|kmh|mph|"
+    r"january|february|march|april|may|june|july|august|september|october|november|december)\b")
+
+
+def _name_to_subnet_map():
+    """从本地子网知识库构建「子网名/别名 → 编号」映射（用于 engy→SN53 这类名称反查）。"""
+    kb = _subnet_kb() or {}
+    # 通用词/项目总名不当子网名（root 是质押池非子网；bittensor 是整个项目；
+    # actual/claims 等普通英文词也会误命中）——与 subnet_hint_block 的 _NAME_STOP 一致
+    stop = {"unknown", "deprecated", "none", "null", "root", "actual", "claims",
+            "bittensor", "subnet", "tao", "dtao", "alpha", "compute", "network"}
+    mapping = {}
+    for k, v in (kb.get("subnets") or {}).items():
+        try:
+            n = int(k)
+        except (TypeError, ValueError):
+            continue
+        if n == 0:                      # SN0 = Root 池，不是可讨论子网
+            continue
+        names = {v.get("name") or ""}
+        names.update(v.get("aliases") or [])
+        for nm in names:
+            nm = re.sub(r"\.(io|ai|studio|com|net|org)$", "", (nm or "").strip())
+            if len(nm) >= 3 and nm.lower() not in stop:
+                mapping.setdefault(nm.lower(), n)
+    return mapping
+
+
+def subnet_mentions(items, min_mentions=1):
+    """提取「当日被明确提到的子网」作为日报必须覆盖的锚点（v1.30.21 三层识别）。
+
+    用户硬规则（v1.30.20/21）：凡提到子网的都不能被过滤，哪怕一句也要写清
+    「谁对哪个子网什么观点」。三层识别：
+      1) **SN 数字**（SNxx / Subnet xx，正文+作者名）→ 无条件算子网编号；
+      2) **子网名称**（对照表里 engy/Investing/Ditto/lium.io 及别名，整词匹配）→ 反查编号；
+      3) **纯数字** → 只把「在 1-256 且非数量单位」的收作**候选**，
+         其中带子网语境词的确定为编号；纯数字且有歧义的，由调用方（`_ensure_subnets_covered`）
+         交给 LLM 按语义判定，避免硬规则把「车速 50」误当 SN50 或漏掉真子网。
+    返回 {编号: [(作者, 正文片段), ...]}。
+    """
+    kb = _subnet_kb() or {}
+    known = set()
+    for k in (kb.get("subnets") or {}):
+        try:
+            known.add(int(k))
+        except (TypeError, ValueError):
+            continue
+    name_map = _name_to_subnet_map()
+    exp = re.compile(r"(?i)\b(?:SN|Subnet)\s*#?\s*(\d{1,3})\b")
+    mentions = {}
+    for _r, _t, author, c in items:
+        ids = set()
+        # 1) SN 数字：正文与作者名都算（「Nav | SN23」表明其子网归属）
+        for src in (c, author or ""):
+            for m in exp.finditer(src):
+                n = int(m.group(1))
+                if 1 <= n <= 256:
+                    ids.add(n)
+        # 2) 子网名称：整词匹配（区分大小写，避免 actual/claims 这类普通词误命中）
+        body = re.sub(r"https?://\S+", " ", c, flags=re.I)
+        body = re.sub(r"<@!?\d+>|<[\w.]+>", " ", body)
+        for nm, n in name_map.items():
+            if re.search(r"(?<![A-Za-z0-9])" + re.escape(nm) + r"(?![A-Za-z0-9])", c, re.I):
+                ids.add(n)
+        # 3) 纯数字一律不在此硬收——用户规则：纯数字要靠语义判断是数字还是子网编号。
+        #    全部交给 bare_number_candidates() 收集，由 _semantic_bare_subnets() 用 LLM 判定，
+        #    避免「root staked tao…0.0015」「reach a $1000…36」这类语境噪音误收成 SN0/SN36。
+        for n in ids:
+            mentions.setdefault(n, []).append((author, re.sub(r"\s+", " ", c).strip()[:160]))
+    return {n: v for n, v in mentions.items() if len(v) >= min_mentions}
+
+
+def bare_number_candidates(items):
+    """收集当日纯数字候选（编号 1-256、非数量单位、尚未被 subnet_mentions 确定收录），
+    供 LLM 按语义判定是不是子网编号。每条带原文与发言人以供判断。"""
+    known = set()
+    kb = _subnet_kb() or {}
+    for k in (kb.get("subnets") or {}):
+        try:
+            known.add(int(k))
+        except (TypeError, ValueError):
+            continue
+    determined = set(subnet_mentions(items))
+    cand = {}
+    for _r, _t, author, c in items:
+        body = re.sub(r"https?://\S+", " ", c, flags=re.I)
+        body = re.sub(r"<@!?\d+>|<[\w.]+>", " ", body)
+        for m in re.finditer(r"(?<![\w.:/$])(\d{1,3})(?![\w.:%])", body):
+            n = int(m.group(1))
+            if n in known and n not in determined and not _AFTER_UNIT.match(body[m.end():]):
+                cand.setdefault(n, (author, re.sub(r"\s+", " ", c).strip()[:160]))
+    return cand
+
+
+def missing_subnets(digest, mentions):
+    """返回日报正文里**完全没出现**（既无 SNxx 也无裸编号）的子网编号列表。"""
+    if not digest:
+        return sorted(mentions)
+    miss = []
+    for n in mentions:
+        # 显式 SNxx 或裸编号都算覆盖（日报里写「SN88」或「88」均可）
+        if re.search(r"\bSN\s*#?\s*%d\b|\b%d\b" % (n, n), digest, re.I):
+            continue
+        miss.append(n)
+    return sorted(miss)
+
+
+def _semantic_bare_subnets(cfg, items, tag=""):
+    """用 LLM 按语义判定纯数字候选里哪些真是子网编号（v1.30.21）。
+
+    用户规则：SN 数字肯定是子网编号；纯数字要靠语义判断是数字还是子网；
+    子网名称（engy=SN53）也算。这里只处理前两类都判定不了、有歧义的纯数字：
+    把每个候选编号连同原文交给模型，问它「这里的数字指的是子网编号，还是价格/数量/时间/车速等」。
+    返回 {编号: [(作者, 原文), ...]}（仅模型判定为子网编号的）。
+    """
+    cand = bare_number_candidates(items)
+    if not cand:
+        return {}
+    lines = []
+    for n, (author, body) in sorted(cand.items()):
+        lines.append("- 数字 %d ｜ <%s> %s" % (n, author, body))
+    prompt = (
+        "判断下面每条消息里的数字，是不是在说 Bittensor 的**子网编号**（SN号）。\n"
+        "判定标准：① 主语是子网、在讨论子网的团队/回购/注销/矿工/价格/排放等 → 是子网编号；"
+        "② 价格（0.1 美元）、数量（25M tokens）、时间（12月15日）、车速（50 km/h）、"
+        "金额、百分比、人数等 → 不是子网编号。\n"
+        "只输出你判定为**子网编号**的数字，每行一个，格式 `- 数字N`，例如 `- 数字88`。"
+        "一条都不算就输出 `无`。不要解释。\n"
+        "——候选——\n%s\n——结束——\n" % "\n".join(lines)
+    )
+    try:
+        out = call_llm(cfg, "", system_prompt=prompt, tries=2).strip()
+    except Exception as e:
+        log("%s纯数字语义判定失败（跳过这些候选）：%s" % (tag, e))
+        return {}
+    picked = {int(m.group(1)) for m in re.finditer(r"-\s*数字\s*(\d{1,3})", out)}
+    picked &= set(cand)
+    if picked:
+        log("%s纯数字语义判定：候选 %d 个，判定为子网 %s"
+            % (tag, len(cand), "、".join("SN%d" % n for n in sorted(picked))))
+    return {n: [cand[n]] for n in picked}
+
+
+def _ensure_subnets_covered(cfg, text_block, digest, mentions, tag="", items=None):
+    """校验日报是否覆盖了当日被明确提到的子网；缺失的用严格指令补写「谁对哪个子网什么观点」。
+
+    v1.30.20：压缩轮可能把只有一句话的子网线索砍掉（88/118/51 都遇到过）。
+    v1.30.21：若传入 items，先用 LLM 语义判定纯数字候选（SN 数字/名称已由 subnet_mentions 确定），
+    把判定为子网的纯数字并入锚点再校验。补写只增不删，且不移除已有内容。
+    """
+    if items:
+        sem = _semantic_bare_subnets(cfg, items, tag=tag)
+        if sem:
+            merged = dict(mentions)
+            for n, v in sem.items():
+                merged.setdefault(n, []).extend(v)
+            mentions = merged
+    if not mentions:
+        return digest, False
+    miss = missing_subnets(digest, mentions)
+    if not miss:
+        return digest, False
+    log("%s子网覆盖校验：日报缺失 %d 个子网（%s），补写「谁对哪个子网什么观点」"
+        % (tag, len(miss), "、".join("SN%d" % n for n in miss)))
+    lines = []
+    for n in miss:
+        for author, body in mentions[n][:3]:      # 每个子网最多给 3 条原文，控制成本
+            lines.append("- [SN%d] <%s> %s" % (n, author, body))
+    patch_prompt = (
+        "你在补写一份当天聊天日报。以下子网当天在群里被明确提到，但当前日报**完全没有体现**。\n"
+        "请为**每一个**缺失的子网补一条要点，格式：`- 📌 **SN编号**：<谁>对<该子网>表达了什么观点/提到什么事实>`。\n"
+        "硬性要求：① 每个缺失子网一条，一个都不能漏；② 必须写清发言人和该子网，观点按原文、不得脑补；"
+        "③ 原文只是随口一句也要如实写，不要评价重要性；④ 只输出补写的条目（以 - 开头），"
+        "不要标题、不要解释、不要重复日报里已有的子网。"
+        "\n——缺失子网的当日原文——\n%s\n——原文结束——\n" % "\n".join(lines)
+    )
+    try:
+        patch = call_llm(cfg, text_block, system_prompt=patch_prompt, tries=2).strip()
+    except Exception as e:
+        log("%s子网覆盖补写失败（保留原日报）：%s" % (tag, e))
+        return digest, False
+    if not patch:
+        return digest, False
+    # 只保留以 - 开头的条目行，并确认每条缺失编号都出现
+    patch_lines = [ln.strip() for ln in patch.split("\n") if ln.strip().startswith("-")]
+    patch_text = "\n".join(patch_lines)
+    still = missing_subnets(patch_text, {n: mentions[n] for n in miss})
+    if still:
+        log("%s子网覆盖补写仍缺 %s，放弃机械补回（保留原日报）" % (tag, still))
+        return digest, False
+    # 插到「其他细节」小节末尾；没有该小节就新建在「一句话总结」之前
+    dlines = digest.split("\n")
+    idx = next((i for i, l in enumerate(dlines) if "其他细节" in l), None)
+    if idx is None:
+        idx = next((i for i, l in enumerate(dlines) if "一句话总结" in l), None)
+        if idx is None:
+            return digest, False
+        dlines.insert(idx, "**📎 其他细节**")
+        idx = idx
+    # 找到该小节最后一条非空行插入到其后
+    ins = idx + 1
+    while ins < len(dlines) and dlines[ins].strip() and "一句话总结" not in dlines[ins]:
+        ins += 1
+    for j, ln in enumerate(patch_lines):
+        dlines.insert(ins + j, ln)
+    log("%s子网覆盖补写完成：补入 %d 条" % (tag, len(patch_lines)))
+    return "\n".join(dlines), True
+
+
 def generate_digest(cfg_i, text_block, system_prompt, items, tag=""):
-    """一次完整成稿：生成 -> 结构清洗 -> 校对轮 -> 归属兜底清洗。对比模式下每个模型各跑一遍。"""
+    """一次完整成稿：生成 -> 结构清洗 -> 校对轮 -> 子网覆盖 -> 压缩 -> 归属兜底清洗。"""
     digest = sanitize_digest(call_deepseek(cfg_i, text_block, system_prompt=system_prompt))
     if not _looks_like_daily_body(digest):
         log("%s正文闸门：生成结果像元说明/残篇（%d 字），用严格指令重试一次…"
@@ -2583,6 +2903,13 @@ def generate_digest(cfg_i, text_block, system_prompt, items, tag=""):
             raise RuntimeError("%s模型连续两次未输出完整日报正文，拒绝推送" % tag)
     digest = polish_digest(cfg_i, text_block, digest)
     digest = compress_digest(cfg_i, digest, 0, 1200)
+    digest = strip_report_meta(digest)
+    if not _looks_like_daily_body(digest):
+        raise RuntimeError("%s压缩后正文闸门：结果像元说明/残篇，拒绝推送" % tag)
+    # v1.30.20：压缩轮会把「只有一句话」的子网线索当弱信号砍掉，
+    # 成稿最后一步做确定性覆盖兜底——每个被提到的子网都要有「谁对哪个子网什么观点」。
+    mentions = subnet_mentions(items)
+    digest, _ = _ensure_subnets_covered(cfg_i, text_block, digest, mentions, tag=tag, items=items)
     digest, _ = scrub_unsupported_links(digest, items)
     n = len(re.sub(r"\s", "", digest or ""))
     if n > 1450:
@@ -3093,14 +3420,15 @@ def _split_next_day(days):
     return out
 
 
-def merge_substantive(json_paths):
+def merge_substantive(json_paths, exclude_ids=None):
     """合并多个导出 json 的实质消息，按 (作者, 内容) 去重，**按时间升序**。
-    （不再按热度排序：打乱时间线会让模型失去指代上下文）"""
+    （不再按热度排序：打乱时间线会让模型失去指代上下文）
+    exclude_ids：前一日已报告过的跨日消息 ID，传给 extract_substantive 一并剔除。"""
     all_items, seen = [], set()
     for jp in json_paths:
         if not os.path.exists(jp):
             continue
-        for it in extract_substantive(jp, day_str=_day_str_of(jp)):
+        for it in extract_substantive(jp, day_str=_day_str_of(jp), exclude_ids=exclude_ids):
             key = (it[2], it[3])
             if key in seen:
                 continue
@@ -3124,6 +3452,48 @@ def _day_json_files(cfg, day_str):
     return files
 
 
+def _overlap_ids_from_prev_day(cfg, day_str, log_fn=None):
+    """取「前一日导出里已经跨进今天」的消息 ID。
+
+    起因：12-01 的日报在 12-02 12:44 才跑，范围写到 12-01 12:44；
+    12-02 08:01 再出 12-01 日报时，范围从 12-01 00:00 开始，两边有 171 条
+    完全相同的原始消息。若不去重，模型会把昨日报过的凌晨段再写一遍，
+    用户看到的就是「今天的日报和昨天基本一样」。
+
+    只有前一日确实已有 digest 落盘时才去重：有导出但没出报告，内容仍应保留。
+    """
+    try:
+        d0 = datetime.datetime.strptime(day_str, "%Y-%m-%d").date()
+    except Exception:
+        return set()
+    prev_ds = (d0 - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
+    out_dir = os.path.join(HERE, cfg.get("output_dir", "exports"))
+    if not os.path.exists(os.path.join(out_dir, "dtao_%s.digest.txt" % prev_ds)):
+        return set()
+    ids = set()
+    for jp in _day_json_files(cfg, prev_ds):
+        try:
+            with open(jp, encoding="utf-8") as f:
+                msgs = (json.load(f) or {}).get("messages", [])
+        except Exception:
+            continue
+        for m in msgs:
+            ts = m.get("timestamp") or ""
+            mid = m.get("id")
+            if not mid or len(ts) < 19:
+                continue
+            try:
+                bj = (datetime.datetime.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S")
+                      + datetime.timedelta(hours=8))
+            except Exception:
+                continue
+            if bj.date() >= d0:
+                ids.add(mid)
+    if ids and log_fn:
+        log_fn("跨日去重：前一日报告已覆盖今日 %d 条消息，本次从日报输入中剔除" % len(ids))
+    return ids
+
+
 def build_context_block(cfg, focus_day_str, max_per_day=160):
     """构建「背景资料」文本块：总结日之前的 N 天（默认 2 天，config.context_days）的导出记录。
     作用：跨天话题（今天聊的「那个子网」其实前天就开始讨论）需要上下文才能接上。
@@ -3138,11 +3508,13 @@ def build_context_block(cfg, focus_day_str, max_per_day=160):
         return "", []
     labels = {1: "前天", 2: "大前天", 3: "3天前", 4: "4天前"}
     blocks, ctx_items, counts = [], [], []
+    # 前一日导出里跨进今天的消息已被昨日报过，不能换个名字从「背景资料」再喂一次
+    exclude_ids = _overlap_ids_from_prev_day(cfg, focus_day_str)
     for k in range(n_days, 0, -1):          # 从更早的日子开始，按时间顺序排列
         d = d0 - datetime.timedelta(days=k)
         ds = d.strftime("%Y-%m-%d")
         files = _day_json_files(cfg, ds)
-        items = merge_substantive(files) if files else []
+        items = merge_substantive(files, exclude_ids=exclude_ids) if files else []
         label = labels.get(k, "%d天前" % k)
         if not items:
             blocks.append("【背景资料：%s（%s）】该日无导出记录，忽略。" % (label, ds))
@@ -3542,15 +3914,19 @@ def run_one_day(cfg, after_dt, before_dt):
         mode_label = "合并%d次导出重总结（当日已达%d次上限，未重新导出）" % (len(sources), max_per_day)
     log("节流模式：%s（%s）" % (action, mode_label))
 
+    # 跨日去重：前一日「昨日 00:00 → 当日中午」的导出会覆盖今日凌晨，
+    # 前一日 digest 已写过的内容不能换个日期再进今天的输入。
+    exclude_ids = _overlap_ids_from_prev_day(cfg, day_str, log_fn=log)
+
     if action.startswith("export"):
         seq = len(_day_exports(cfg, day_str)) + 1
         out_json = _export_json_path(cfg, day_str, seq)
         retry(3, run_export, cfg, after_dt, before_dt, out_json)
-        items = extract_substantive(out_json, day_str=day_str)
+        items = extract_substantive(out_json, day_str=day_str, exclude_ids=exclude_ids)
         _record_export(cfg, day_str, out_json, len(items))
         log("过滤后保留实质消息 %d 条（%s，导出#%d）" % (len(items), day_str, seq))
     else:
-        items = merge_substantive(sources)
+        items = merge_substantive(sources, exclude_ids=exclude_ids)
         log("过滤后保留实质消息 %d 条（%s，%s）" % (len(items), day_str, mode_label))
 
     # 2) 总结（对比模式下：每个模型各出一版，后面分别推送）
@@ -4128,7 +4504,8 @@ def resummarize_with_feedback(cfg, day_str, feedback, targets=None):
     sources = [e["json"] for e in _day_exports(cfg, day_str)]
     if not sources:
         raise RuntimeError("%s 还没有导出记录，无法重总结（请先跑 /digest）" % day_str)
-    items = merge_substantive(sources)
+    exclude_ids = _overlap_ids_from_prev_day(cfg, day_str, log_fn=log)
+    items = merge_substantive(sources, exclude_ids=exclude_ids)
     if not items:
         raise RuntimeError("%s 的导出记录里没有实质消息" % day_str)
 
@@ -4148,7 +4525,12 @@ def resummarize_with_feedback(cfg, day_str, feedback, targets=None):
     digest = polish_digest(cfg, text_block, digest)
     digest = compress_digest(cfg, digest, 0, 1200,
                              sanitize_fn=lambda s: strip_length_tags(s))
+    digest = strip_report_meta(digest)
+    if not _looks_like_daily_body(digest):
+        raise RuntimeError("反馈重总结压缩后正文闸门：结果像元说明/残篇，拒绝推送（原报告未被覆盖）")
     digest, _ = scrub_unsupported_links(digest, items)
+    # v1.30.20：同样保证每个被提到的子网都有「谁对哪个子网什么观点」
+    digest, _ = _ensure_subnets_covered(cfg, text_block, digest, subnet_mentions(items), items=items)
     # 反馈点名「保留/别删」的信息点若被模型挤掉，机械补回，避免用户点名的事实丢失
     digest, _patched = _ensure_feedback_kept(cfg, text_block, digest, feedback)
 

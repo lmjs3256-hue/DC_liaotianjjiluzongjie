@@ -1,6 +1,6 @@
 # Bittensor 子网对照表（自动生成，勿手改）
 
-> 来源：https://taostats.io/subnets 的链上子网身份（SubnetIdentitiesV2），最后更新：2026-11-22
+> 来源：https://taostats.io/subnets 的链上子网身份（SubnetIdentitiesV2），最后更新：2026-11-30
 > 只记录**当前**业务；描述缺失一律写「未知」。被注销的编号单独列在文末。
 
 | SN | 子网名 | 业务 |
@@ -12,7 +12,7 @@
 | 4 | Targon | 算力交易市场 |
 | 5 | Hone | 基于可验证奖励的强化学习，矿工解决软件工程任务 |
 | 6 | Numinous | 聚合代理实现超人级 LLM 预测 |
-| 7 | Allways | 通用交易层 |
+| 7 | Tensorader（旧名：Allways） | 去中心化 AI 交易情报 |
 | 8 | Vanta | 为自营交易提供去中心化流动性和执行引擎 |
 | 9 | iota | 流动训练 |
 | 10 | Pareton | AI 推理智能层 |
@@ -40,7 +40,7 @@
 | 32 | ItsAI | 高质量 AI 文本检测 |
 | 33 | ReadyAI | 未知 |
 | 34 | Yugos | 推理决策模型 |
-| 35 | Unknown | 未知 |
+| 35 | TTedu（旧名：Unknown） | 按导师直播观众份额激励教培机构 |
 | 36 | Weir（旧名：Bittensor） | 未知 |
 | 37 | Aurelius | 去中心化 AI 对齐 |
 | 38 | ChronoLLM | 时间一致性大语言模型竞争训练 |
@@ -118,8 +118,8 @@
 | 110 | Green Compute | 绿色能源企业推理硬件 |
 | 111 | Claims | 科学文献结构化声明-证据图谱 |
 | 112 | THOR | 开源机器人 |
-| 113 | Unknown | 未知 |
-| 114 | SOMA | 基于 MCP 的上下文压缩层 |
+| 113 | Elo（旧名：Unknown） | 为 AI 代理打造的激励提速浏览器 |
+| 114 | Bitts（旧名：SOMA） | 无人拥有、人人可用的开放代理 |
 | 115 | MoirAI | 创作者 AIGC 生成工具 |
 | 116 | Carbon | 机器学习加速工程仿真 |
 | 117 | everyframe.studio | 逐帧视频精加工 |
@@ -134,3 +134,5 @@
 | 126 | Attelier | 去中心化生成视频平台 |
 | 127 | Zils（旧名：Astrid） | 竞赛训练开源小模型以替代昂贵LLM调用 |
 | 128 | ByteLeap | 云与区块链基础设施 |
+| 129 | Microtensor | 矿工微调可验证的低成本专用小模型 |
+| 130 | Unknown | 未知 |

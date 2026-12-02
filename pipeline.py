@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.22"
+__version__ = "1.30.23"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -925,9 +925,11 @@ def _chat_stats(items):
     return lines
 
 
-def build_chat_text_block(channel_name, days):
+def build_chat_text_block(channel_name, days, cfg=None):
     """水聊输入：按日期分段，每条带「月-日 时:分」。
-    days = [(day_str, items), ...]，已按时间正序。"""
+    days = [(day_str, items), ...]，已按时间正序。
+    v1.30.23：核心人物（★核心）的水聊也打标记，水聊侧记里优先体现。"""
+    cfg = cfg if cfg is not None else (_CFG or {})
     flat = [it for _ds, items in days for it in items]
     authors, _seen = [], set()
     for _r, _t, a, _c in flat:
@@ -954,7 +956,8 @@ def build_chat_text_block(channel_name, days):
             c1 = (c or "").replace("\n", " ").strip()
             hot = " 🔥%d" % react if react >= 2 else ""
             stamp = ("%s %s" % (ds[5:], t)) if multi else t
-            lines.append("%d. [%s] <%s>%s %s" % (i, stamp, author, hot, c1))
+            key_tag = "★核心 " if _is_daily_key(author, cfg) else ""
+            lines.append("%d. [%s] <%s>%s%s %s" % (i, stamp, author, hot, key_tag, c1))
     return "\n".join(lines)
 
 
@@ -1036,7 +1039,8 @@ SYSTEM_PROMPT = (
     "并把关键人物、**SN编号/子网名**、事件用 **加粗**；子网异动、上线、rug、机制变更、算力变化都写在这里，"
     "用 ⚠️ 或 ✅ 标注。**本节即子网动向的唯一出口，不要再单列子网汇总小节，避免重复**）\n"
     "**👥 重要人物观点**（Bittensor 价格高度依赖社区情绪，**核心人物的表态与判断本身就是重要信号，必须重视、不得轻视**。\n"
-    "- **输入里打了 ★核心 标记的人（当天有发言的话）——每一条实质发言都必须逐条写进本节，严禁当「普通群友」过滤、严禁用「无值得单列者」一笔带过**。一人有多条就分条列全，纯表情/纯附和/纯水聊可略，但只要表达了判断、逻辑、立场、质疑、数据就必须保留。\n"
+    "- **输入里打了 ★核心 标记的人（当天有发言的话）——其每一条与子网/机制/市场判断严格相关的实质发言都必须逐条写进本节，严禁当「普通群友」过滤、严禁用「无值得单列者」一笔带过**。一人有多条相关发言就分条列全，只要表达了判断、逻辑、立场、质疑、数据就必须保留。\n"
+    "- **本节只提炼与子网严格相关的话题（用户硬规则）**：核心人物的寒暄、问候、玩笑、生活琐事、跑题调侃一律**不写进本日报**，也不要写「其余为寒暄/玩笑/问候」「其余略」这类兜底句——那属于水聊，由另一份「群聊侧记」单独呈现。日报里只保留他对子网/代币机制/项目进展/买卖判断的明确表态。\n"
     "- **词必达意、提炼出真正观点**：不要只摘字面或截图式复述，要讲清他到底表达了什么立场/预期/依据——是看多还是看空、为什么、指向哪个子网或机制；把零散的中英夹杂发言串成完整意思，但**不得脑补原文没有的结论**（原文只是调侃/玩笑就如实写成调侃，不要拔高成严肃观点）。\n"
     "- 点名 **@人物**，写他讲了什么、对什么有影响；与「必读重点」重复的事实不重复复述，本节只补观点、依据与情绪倾向。确实无人有实质观点才整节省略。\n"
     "**📎 其他细节**（补遗：前面没覆盖但有价值的细节；**没有就整节省略**，不要硬凑）\n"
@@ -1087,8 +1091,9 @@ SYSTEM_PROMPT = (
     "如实写明、只写消息里已有的上下文，**绝不编造推文正文、热度数字或评论内容**。\n"
     "- **重要人物表态全覆盖（最高优先级，用户硬规则）**：输入里打 ★核心 标记的人"
     "（如 baobab、kakashi、orange 等，具体以当日名单为准）是本群关键信息源，"
-    "其每条实质表态、质疑、转发解读都必须在「重要人物观点」节体现，"
-    "不得当普通群友过滤、不得因「只有一句」而省略；语气（看多/看空/质疑/玩笑）必须如实保留。\n"
+    "其每条**与子网严格相关**的实质表态、质疑、转发解读都必须在「重要人物观点」节体现，"
+    "不得当普通群友过滤、不得因「只有一句」而省略；语气（看多/看空/质疑）必须如实保留。"
+    "**其纯水聊/玩笑/寒暄不写进本日报（归水聊侧记），不得用「其余为玩笑」之类兜底句带过**。\n"
     "- **压缩禁区（违反即不合格）**：不能为了短把不同时间的独立线索并成一句；"
     "人物的身份/所属子网没有直接原文支持时，删掉归属，只写他讲了什么；"
     "孤立、无上下文的碎片编号（如单独一句「103 capcom」）干脆不写进日报，不许猜它对应谁。\n"
@@ -1379,6 +1384,27 @@ _SECTION_WORDS = ("必读重点", "重点子网动向", "重要人物观点", "�
 _FORBIDDEN_SECTIONS = ("重点子网动向", "潜力观察", "可布局")
 
 
+def _is_meta_review(text):
+    """识别模型把校对任务当成「写核对说明」输出的元说明（v1.30.23）。
+
+    事故：kimi-k3.1-pro 校对轮输出「【改前原样校对｜只报差异、不改正文】…发现 2 处信息错误…
+    用户原稿…AI 输出…问题：…校对结论：必须修正的是…」——里面恰好出现「必读重点/重要人物观点」
+    等板块名，混过了正文闸门被推送。这类文本不是日报正文，必须在此挡住。
+    """
+    if not text:
+        return False
+    head = text.strip()[:200]
+    # 开头就是元说明标题
+    if re.search(r"(?i)(改前原样校对|只报差异|校对说明|核对报告|差异报告|校对结论)", head):
+        return True
+    # 含「用户原稿 / AI 输出 / 问题：」这类对照结构（日报正文绝不会有）
+    hits = sum(1 for pat in ("用户原稿", "AI 输出", "ai输出", "校对结论", "本轮最硬的错误")
+               if pat in text)
+    if hits >= 2:
+        return True
+    return False
+
+
 def polish_digest(cfg, text_block, draft, verify_prompt=None, sanitize_fn=None):
     """第二遍校对（可关：config.llm_verify_pass=false）：
     让模型带着原文再读一遍初稿，专门纠「数字记错人」「人物-子网归属靠碎片推出来」
@@ -1392,6 +1418,11 @@ def polish_digest(cfg, text_block, draft, verify_prompt=None, sanitize_fn=None):
         vp = verify_prompt or VERIFY_PROMPT
         payload = text_block + "\n\n【日报初稿】\n" + draft
         fixed = clean(call_llm(cfg, payload, system_prompt=vp) or "")
+        # v1.30.23：校对轮偶发输出「只报差异、不改正文」的核对说明——不是日报正文，
+        # 且内含板块名会混过正文闸门。直接判失败、回退初稿，绝不推送元说明。
+        if _is_meta_review(fixed):
+            log("校对轮输出的是核对说明而非完整日报（元说明闸门），保留初稿")
+            return draft
         n = len(re.sub(r"\s", "", fixed))
         base = len(re.sub(r"\s", "", draft))
         # 下限只防「校对把稿子删成残篇」，与「不设字数下限」不冲突：
@@ -1438,8 +1469,9 @@ COMPRESS_PROMPT = (
     "- **所有子网编号/子网名，哪怕当天只有一人提了一句：必须写清「谁对哪个子网什么观点」，"
     "一个子网一条，一个都不许删**（用户硬规则，违反即不合格）；\n"
     "- 所有 SN 编号、金额/比例数字、人名与说话人归属；\n"
-    "- **重要人物（输入打 ★核心 标记，如 baobab/kakashi/orange 等）的每条实质表态/质疑："
-    "只许压缩措辞，不许整条砍掉、不许弱化语气、不许把回应者的观点安到被回应者头上**；\n"
+    "- **重要人物（输入打 ★核心 标记，如 baobab/kakashi/orange 等）的每条与子网严格相关的"
+    "实质表态/质疑：只许压缩措辞，不许整条砍掉、不许弱化语气、不许把回应者的观点安到被回应者头上**；"
+    "**其水聊/玩笑/寒暄本就不该在日报里，顺手删掉即可（归水聊侧记）**；\n"
     "- **多轮对话/质疑-回应链：必须作为一条完整对话链保留（谁主张→谁质疑→谁回应→谁补充），"
     "禁止只留其中一轮、禁止把对话拆成互不相干的孤立句**；\n"
     "- **推文链接四要素（转发人→发布人→内容观点→热度→评论观点）：只许压缩措辞，"
@@ -2095,6 +2127,88 @@ _REPORT_META_LINE = re.compile(
     r"修正后的完整日报|修正后的完整周报|校对后的完整日报|校对后的完整周报|"
     r"完整日报正文|完整周报正文|校对稿|压缩稿|修正稿)[】\]]?\s*[：:]?\s*$",
     re.I)
+
+
+def finalize_daily_digest(text, log=None):
+    """成稿交付前的最后确定性整理（v1.30.23）：补缺失板块标题 + 删同小节重复条目。
+
+    起因：模型偶发严重跑偏（初稿 14081 字）经压缩/裁剪后，出现两种残留：
+      ① 「👥 重要人物观点」等板块标题被裁掉，人物条目挂在上一节下面；
+      ② 同一小节内 Kakashi/SN53 等条目被重复输出两遍。
+    这两类都不是信息缺失，而是排版/重复问题，可在交付前确定性修掉，不重跑模型。
+    """
+    log = log or globals().get("log", print)
+    if not text:
+        return text
+    lines = text.split("\n")
+    titles = ["🔥 必读重点", "👥 重要人物观点", "📎 其他细节", "💡 一句话总结"]
+
+    def has_title(ln, name):
+        return name in ln and ("**" in ln or ln.strip().startswith(name))
+
+    # ① 找已有标题的行号；缺失的板块按固定顺序补到「一句话总结」之前 / 文末
+    present = {}
+    for i, ln in enumerate(lines):
+        for name in titles:
+            if name not in present and has_title(ln, name):
+                present[name] = i
+    missing = [n for n in titles if n not in present]
+    if missing:
+        # 一句话总结必须最后；插到它之前，否则追加到末尾
+        anchor = present.get("💡 一句话总结")
+        if anchor is None:
+            for i, ln in enumerate(lines):
+                if "一句话总结" in ln:
+                    anchor = i
+                    break
+        for n in missing:
+            title = "**%s**" % n
+            if anchor is None:
+                lines.append("")
+                lines.append(title)
+                anchor = len(lines) - 1
+            else:
+                lines.insert(anchor, title)
+                lines.insert(anchor + 1, "")
+                anchor += 2
+                # 补齐后重新计算已有标题位置，避免重复插入
+                present[n] = anchor - 2
+        log("成稿收尾：补回缺失板块标题 %s" % "、".join(missing))
+
+    # ② 同小节内精确重复条目去重（规范化后完全相同才算，避免误删不同观点）
+    out, seen_in_section, section = [], set(), -1
+    dropped = 0
+    for ln in lines:
+        if _section_title(ln) is not None:
+            section += 1
+            seen_in_section = set()
+        s = ln.strip()
+        if s.startswith(("-", "•")) and len(s) > 12:
+            norm = re.sub(r"\s+", "", s)
+            if norm in seen_in_section:
+                dropped += 1
+                continue
+            seen_in_section.add(norm)
+        out.append(ln)
+    if dropped:
+        log("成稿收尾：删除同小节内 %d 条完全重复要点" % dropped)
+
+    # ③ 删除「标题下面没有任何要点」的空板块（如重要人物观点被裁剪整节删空后只剩空标题）
+    cleaned, i = [], 0
+    while i < len(out):
+        ln = out[i]
+        if _section_title(ln) is not None:
+            j = i + 1
+            while j < len(out) and not out[j].strip():
+                j += 1
+            # 下一非空行是另一个标题或已到文末 → 本节无要点，跳过该标题
+            if j >= len(out) or _section_title(out[j]) is not None:
+                log("成稿收尾：删除空板块「%s」" % ln.strip().strip("*"))
+                i += 1
+                continue
+        cleaned.append(ln)
+        i += 1
+    return "\n".join(cleaned)
 
 
 def strip_report_meta(text):
@@ -3069,7 +3183,10 @@ def _ensure_subnets_covered(cfg, text_block, digest, mentions, tag="", items=Non
     if not patch:
         return digest, False
     # 只保留以 - 开头的条目行，剔除「未展开说明具体含义」这类空转元说明（词不达意/废话）
-    _META_NOISE = re.compile(r"(?i)未展开说明|未做说明|原文未说明|不展开|没有展开|未详述")
+    _META_NOISE = re.compile(
+        r"(?i)未展开说明|未做说明|原文未说明|不展开|没有展开|未详述|"
+        r"随口提到|顺口提到|顺带提到|只是提到|仅仅提到|随口一提|随口一句|"
+        r"玩笑话题|玩笑中|生活琐事|闲聊中|调侃中|话题中称")
     patch_lines = [ln.strip() for ln in patch.split("\n")
                    if ln.strip().startswith("-") and not _META_NOISE.search(ln)]
     patch_text = "\n".join(patch_lines)
@@ -3110,6 +3227,9 @@ def generate_digest(cfg_i, text_block, system_prompt, items, tag=""):
     polished = digest                       # 完整稿备份：裁剪若把板块剪没，回退到这里
     digest = compress_digest(cfg_i, digest, 0, 1200)
     digest = strip_report_meta(digest)
+    if _is_meta_review(digest):
+        log("%s压缩后输出的是核对说明/元说明（非日报正文），回退到未裁剪完整稿" % tag)
+        digest = polished
     if not _looks_like_daily_body(digest):
         # v1.30.22：偶发——初稿异常长（链接四要素全展开）时机械裁剪会把板块标题剪掉，
         # 闸门误判为残篇。用户规则「关键信息不漏 > 字数上限」，宁可回退到未裁剪的完整稿
@@ -3125,6 +3245,7 @@ def generate_digest(cfg_i, text_block, system_prompt, items, tag=""):
     mentions = subnet_mentions(items)
     digest, _ = _ensure_subnets_covered(cfg_i, text_block, digest, mentions, tag=tag, items=items)
     digest, _ = scrub_unsupported_links(digest, items)
+    digest = finalize_daily_digest(digest, log=globals().get("log", print))
     n = len(re.sub(r"\s", "", digest or ""))
     if n > 1450:
         log("%s⚠️ 篇幅偏长：%d 字（上限 1200）" % (tag, n))
@@ -4324,6 +4445,10 @@ CHAT_SYSTEM_PROMPT = (
     "**😄 今日氛围**（2-3 句：整体情绪基调、最热的话题、跟行情有没有关系）\n"
     "**🗣 谁在聊什么**（4-6 条，每条一个 **人名** 加一句他今天最有趣的发言；"
     "引语必须用 `原话 → 中文意思` 的格式，见下【双语引语格式】）\n"
+    "- **重要人物的水聊在这里体现（用户硬规则）**：输入里打 ★核心 标记的人"
+    "（如 baobab/kakashi/orange 等），他们的寒暄、玩笑、调侃、跑题**属于水聊，归这份侧记呈现**"
+    "（日报只写他们与子网严格相关的表态，不写这些）。他们当天有有趣的闲聊就优先列入本节，"
+    "但只当群聊氛围转述、不做任何投资解读。\n"
     "**🔥 全场最佳梗**（2-3 条：被多人接话或表情回应最多的笑点，写清谁先说的、谁接的，"
     "并**用一句大白话说明这个梗到底在讲什么**）\n"    "**🎲 跑题现场**（与 Bittensor 完全无关的话题，1-3 条；没有就省略）\n"
     "**💡 一句话总结**（用群友口气收尾，别写成研究结论）\n"
@@ -4554,7 +4679,7 @@ def run_chat_summary(cfg, day_str, days_back=1, targets=None):
         % (len(days), "、".join(ds for ds, _ in days), total, per_day))
     if empty:
         log("以下日期没有可用导出记录，已跳过：%s" % "、".join(empty))
-    text_block = build_chat_text_block(cfg.get("channel_name", "price-talk"), days)
+    text_block = build_chat_text_block(cfg.get("channel_name", "price-talk"), days, cfg=cfg)
     digest = call_deepseek(cfg, text_block, system_prompt=CHAT_SYSTEM_PROMPT)
     digest = sanitize_chat(digest)
     digest = polish_digest(cfg, text_block, digest, verify_prompt=CHAT_VERIFY_PROMPT,
@@ -4747,6 +4872,9 @@ def resummarize_with_feedback(cfg, day_str, feedback, targets=None):
     digest = compress_digest(cfg, digest, 0, 1200,
                              sanitize_fn=lambda s: strip_length_tags(s))
     digest = strip_report_meta(digest)
+    if _is_meta_review(digest):
+        log("反馈重总结压缩后输出元说明，回退到未裁剪完整稿")
+        digest = polished
     if not _looks_like_daily_body(digest):
         if _looks_like_daily_body(polished):
             log("反馈重总结压缩后闸门未过，回退到未裁剪完整稿（宁超字数不漏内容）")
@@ -4758,6 +4886,7 @@ def resummarize_with_feedback(cfg, day_str, feedback, targets=None):
     digest, _ = _ensure_subnets_covered(cfg, text_block, digest, subnet_mentions(items), items=items)
     # 反馈点名「保留/别删」的信息点若被模型挤掉，机械补回，避免用户点名的事实丢失
     digest, _patched = _ensure_feedback_kept(cfg, text_block, digest, feedback)
+    digest = finalize_daily_digest(digest, log=globals().get("log", print))
 
     max_per_day, _ = _throttle_cfg(cfg)
     used = len(_day_exports(cfg, day_str))

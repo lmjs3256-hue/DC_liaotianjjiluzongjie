@@ -90,5 +90,40 @@ check("块里有链接解读", "🔗链接解读" in block, block[-400:])
 check("块里有dtt关注人物", "dtt 监控关注人物" in block and "orange1004" in block)
 check("对话规则在输入里", "谁主张" in block)
 
+print("== 8) 核心人物水聊归属（v1.30.23）==")
+check("日报只写子网严格相关", "只提炼与子网严格相关的话题" in P.SYSTEM_PROMPT)
+check("日报禁写寒暄玩笑兜底", "其余为寒暄" in P.SYSTEM_PROMPT and "群聊侧记" in P.SYSTEM_PROMPT)
+check("压缩可删核心人物水聊", "顺手删掉即可" in P.COMPRESS_PROMPT)
+check("水聊prompt核心人物体现", "重要人物的水聊在这里体现" in P.CHAT_SYSTEM_PROMPT)
+# build_chat_text_block 给核心人物打标记
+_days=[("2026-12-01",[(0,"12:00","kakashi","just joking around lol"),(0,"12:01","random","hello there")])]
+_cb=P.build_chat_text_block("price-talk",_days,cfg=cfg)
+check("水聊块核心人物打★", "★核心" in _cb and "kakashi" in _cb, _cb[-200:])
+
+print("== 9) 成稿收尾：补标题+删重复（v1.30.23）==")
+import io as _io
+_log = []
+messy = ("**🔥 必读重点**\n- 一条独立要点内容足够长不会被误删。\n"
+         "- **Kakashi**：同一条重复了两遍内容足够长。\n"
+         "- **Kakashi**：同一条重复了两遍内容足够长。\n"
+         "**📎 其他细节**\n- 另一条独立要点内容也足够长。\n"
+         "**💡 一句话总结**\n- 今日收尾一句话。")
+fixed = P.finalize_daily_digest(messy, log=_log.append)
+check("空板块不留空标题", "重要人物观点" not in fixed, fixed)
+check("删同小节重复", fixed.count("同一条重复了两遍") == 1, fixed)
+check("去重不误删独立条目", "一条独立要点" in fixed and "另一条独立要点" in fixed)
+# 有内容的节必须保留标题
+messy2 = ("**🔥 必读重点**\n- 一条足够长的独立要点内容不会被误删。\n"
+          "**💡 一句话总结**\n- 今日收尾一句话足够长。")
+fixed2 = P.finalize_daily_digest(messy2, log=_log.append)
+check("有内容板块标题保留", "必读重点" in fixed2 and "一句话总结" in fixed2, fixed2)
+
+print("== 10) 元说明闸门（v1.30.23）==")
+meta = ("【改前原样校对｜只报差异、不改正文】\n对照用户稿与上次 AI 输出，发现 2 处信息错误…\n"
+        "用户原稿：`...`\nAI 输出：`...`\n校对结论：必须修正的是…\n"
+        "**🔥 必读重点**\n**👥 重要人物观点**")
+check("识别核对说明", P._is_meta_review(meta) is True)
+check("正常日报不误判", P._is_meta_review("**🔥 必读重点**\n- SN23 发布产品。\n**💡 一句话总结**\n- 收尾。") is False)
+
 print("\n合计 PASS=%d FAIL=%d" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

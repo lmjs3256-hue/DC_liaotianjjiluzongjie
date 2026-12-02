@@ -33,7 +33,8 @@ def check(name, cond, detail=""):
 tweet = ("The Trishool Betalist is open. 25M tokens a day of Abliterated GLM 5.3, "
          "free for 30 days. Only 25 spots. https://x.com/trishoolai/status/2127794189165584690")
 check("带链接的产品发布=实质", P.is_substantive(tweet))
-check("纯链接仍非实质", not P.is_substantive("https://x.com/user/status/1234567890123456789"))
+# v1.30.22 规则变更：纯推文链接改为保留（要抓正文解读），不再是水聊
+check("纯推文链接=实质(v1.30.22)", P.is_substantive("https://x.com/user/status/1234567890123456789"))
 check("纯表情仍非实质", not P.is_substantive("🔥🔥🔥"))
 check("带链接的裸子网号=实质", P.is_substantive("88 will deregister soon https://x.com/a/status/123"))
 

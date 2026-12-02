@@ -125,6 +125,7 @@ async function fetchRange(start, end) {
       id = d.nextCursor.id;
     }
     let kmap = {};
+    let keywords = [];   // v1.30.22：保留关键词原文+分组，用于反查「dtt 监控的重要人物」
     try {
       const kwRes = await fetch('/api/keywords?limit=99999&offset=0', { headers: H });
       const kwCT = kwRes.headers.get('content-type') || '';
@@ -135,6 +136,7 @@ async function fetchRange(start, end) {
             .filter(n => /^sn\d+$/i.test(n)).map(n => parseInt(n.slice(2), 10))
             .filter(n => n >= 1 && n <= 512);
           if (sns.length) kmap[k.id] = Array.from(new Set(sns));
+          keywords.push({ id: k.id, name: k.name || k.keyword || '', groups: (k.groups || []).map(g => g.name || '') });
         });
       }
     } catch (_) {}
@@ -144,7 +146,7 @@ async function fetchRange(start, end) {
       const pCT = platRes.headers.get('content-type') || '';
       if (pCT.includes('json')) plats = (await platRes.json()).data || [];
     } catch (_) {}
-    return { ok: true, events: all, keywordSN: kmap, platforms: plats, pages, apiError };
+    return { ok: true, events: all, keywordSN: kmap, keywords, platforms: plats, pages, apiError };
   }, { start, end, inject });
   out(result);
 }

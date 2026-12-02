@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.21"
+__version__ = "1.30.22"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -737,10 +737,15 @@ def is_substantive(content):
       的消息整条丢弃——正文讲的是产品发布，却因为附了链接被判为水聊。
       改为先剥离 URL / @mention，再对正文判断；URL 里的长串数字也不会被 BARE_SN 误认。
     - **裸子网号在正文里认**：88、118、51 这类只有一句的编号讨论必须保留。
-    - 纯链接（正文为空）仍交给 NOISE / 本函数末尾判空处理，不会因为剥离后为空而误收。
+    - v1.30.22：**纯推文链接消息必须保留**——用户规则「链接不能剥离，要解读内容」。
+      x.com/twitter.com (status/) 链接即使正文为空，也要进日报输入做四要素解读；
+      其他纯链接（如 cdn 图片、一般网址）仍按水聊处理。
     """
     if not content:
         return False
+    # 纯推文链接：无条件保留，交给 verify_daily_links 抓正文解读（失败如实标注）
+    if re.search(r"(?i)https?://(?:www\.)?(?:x\.com|twitter\.com)/\S*status/\d+", content):
+        return True
     if SUBSTANCE.search(content) or NAMES.search(content) or MEMBERS.search(content):
         return True
     # 剥离 URL 与 Discord @mention，只对「人话正文」判断，避免链接数字/ID 引入噪音
@@ -799,7 +804,9 @@ def extract_substantive(json_path, ctx=2, day_str=None, exclude_ids=None):
         if m.get("id") in exclude_ids:
             continue
         c = clean(m)
-        if not c or NOISE.match(c):
+        # v1.30.22：纯推文链接绕过 NOISE（正文只有链接也要抓正文解读）
+        _tweet_only = bool(re.search(r"(?i)https?://(?:www\.)?(?:x\.com|twitter\.com)/\S*status/\d+", c))
+        if not c or (NOISE.match(c) and not _tweet_only):
             continue
         if is_substantive(c):
             anchor[i] = True
@@ -821,7 +828,8 @@ def extract_substantive(json_path, ctx=2, day_str=None, exclude_ids=None):
         if not keep[i] or m.get("id") in exclude_ids:
             continue
         c = clean(m)
-        if not c or NOISE.match(c):
+        _tweet_only = bool(re.search(r"(?i)https?://(?:www\.)?(?:x\.com|twitter\.com)/\S*status/\d+", c))
+        if not c or (NOISE.match(c) and not _tweet_only):
             continue
         author = (m.get("author") or {}).get("nickname") or (m.get("author") or {}).get("name") or "?"
         t = _msg_time(m, day_date)
@@ -1068,6 +1076,19 @@ SYSTEM_PROMPT = (
     "哪怕只有一个人说了一句话，也必须在日报里体现**，写清「**谁 + 对哪个子网 + 什么观点/什么事实**」。"
     "严禁因为「只有一句」「热度低」「是小子网」而合并掉、省略掉、或用「其他子网不表」一笔带过。"
     "一个子网一条，宁可这条只有 15 字，也不许整条消失。\n"
+    "- **对话链与引用回复（最高优先级，用户硬规则）**：输入里 @某人 或以「你/他/这个说法」"
+    "回应的消息，是对上文某人的**回复/质疑**。这类消息**不能单独当成一条孤立观点、更不能过滤**，"
+    "必须和紧邻的上文合并成一条完整对话链，写清「**谁主张 → 谁质疑/回应（原话态度）→ 谁补充/反驳**」；"
+    "**多轮对话要逐轮一起总结**，把每个人的表态和依据分别归属，不得只取其中一轮，"
+    "也不得把回应者的观点写成被回应者的观点。\n"
+    "- **推文链接四要素（最高优先级，用户硬规则）**：带「↳ 🔗链接解读」的消息，"
+    "必须写全「**①转发人（消息作者）→ ②发布人 → ③推文内容观点 → ④热度（浏览/评论/赞/转发，按真实数字）"
+    "→ ⑤评论观点（可见回复，注明是谁的立场）**」；解读里标注「内容未能核实/评论内容未能核实」的，"
+    "如实写明、只写消息里已有的上下文，**绝不编造推文正文、热度数字或评论内容**。\n"
+    "- **重要人物表态全覆盖（最高优先级，用户硬规则）**：输入里打 ★核心 标记的人"
+    "（如 baobab、kakashi、orange 等，具体以当日名单为准）是本群关键信息源，"
+    "其每条实质表态、质疑、转发解读都必须在「重要人物观点」节体现，"
+    "不得当普通群友过滤、不得因「只有一句」而省略；语气（看多/看空/质疑/玩笑）必须如实保留。\n"
     "- **压缩禁区（违反即不合格）**：不能为了短把不同时间的独立线索并成一句；"
     "人物的身份/所属子网没有直接原文支持时，删掉归属，只写他讲了什么；"
     "孤立、无上下文的碎片编号（如单独一句「103 capcom」）干脆不写进日报，不许猜它对应谁。\n"
@@ -1417,6 +1438,12 @@ COMPRESS_PROMPT = (
     "- **所有子网编号/子网名，哪怕当天只有一人提了一句：必须写清「谁对哪个子网什么观点」，"
     "一个子网一条，一个都不许删**（用户硬规则，违反即不合格）；\n"
     "- 所有 SN 编号、金额/比例数字、人名与说话人归属；\n"
+    "- **重要人物（输入打 ★核心 标记，如 baobab/kakashi/orange 等）的每条实质表态/质疑："
+    "只许压缩措辞，不许整条砍掉、不许弱化语气、不许把回应者的观点安到被回应者头上**；\n"
+    "- **多轮对话/质疑-回应链：必须作为一条完整对话链保留（谁主张→谁质疑→谁回应→谁补充），"
+    "禁止只留其中一轮、禁止把对话拆成互不相干的孤立句**；\n"
+    "- **推文链接四要素（转发人→发布人→内容观点→热度→评论观点）：只许压缩措辞，"
+    "四个要素一个都不许整项删除，热度数字照抄不许改**；\n"
     "- 原有的全部小节标题，顺序不变，一个小节都不许删；\n"
     "- 事实性结论和风险提示，宁可压缩表述，不许整条砍掉。\n"
     "\n【输出要求】只输出压缩后的完整稿件正文：第一行必须直接是正式板块标题，"
@@ -2267,18 +2294,80 @@ def call_deepseek(cfg, text_block, system_prompt=None, tries=3):
 # Discord 日报核心人物（用户 2026-11-22 确认）：5GuRL / Fish | lium.io / orange 是群里
 # 最有信息量的交易者/团队方发言，其观点是社区情绪与预期的重要信号。他们的发言必须
 # 逐条进「重要人物观点」节，不得当「普通群友」过滤；提炼要讲清真正观点与结论。
-DEFAULT_DAILY_KEY_AUTHORS = ["5GuRL", "Fish | lium.io", "orange", "baobab"]
+DEFAULT_DAILY_KEY_AUTHORS = ["5GuRL", "Fish | lium.io", "orange", "baobab", "kakashi"]
 
 
 def _daily_key_authors(cfg=None):
-    """Discord 日报核心人物名单（可经 config.daily_key_authors 覆盖）。"""
+    """Discord 日报核心人物名单。
+
+    v1.30.22：用户点名 baobab/kakashi/orange 等为重要人物；名单 = 默认值 ∪
+    config.daily_key_authors ∪ config.daily_key_authors_extra（增量补充，避免改动主名单语义）。
+    dtt 关键词监控里被标注的人物，另经 _dtt_watch_authors() 作为「关注人物」提示给模型，
+    不直接混进 ★核心（否则 dtt 事件里 71 个带备注的子网所有者会被全标核心）。
+    """
     c = cfg if cfg is not None else (_CFG or {})
-    names = c.get("daily_key_authors")
-    if names is None:
-        names = DEFAULT_DAILY_KEY_AUTHORS
-    if isinstance(names, str):
-        names = [names]
-    return [str(x).strip() for x in names if str(x).strip()]
+    names = list(DEFAULT_DAILY_KEY_AUTHORS)
+    for key in ("daily_key_authors", "daily_key_authors_extra"):
+        v = c.get(key)
+        if v is None:
+            continue
+        if isinstance(v, str):
+            v = [v]
+        names += [str(x).strip() for x in v if str(x).strip()]
+    out, seen = [], set()
+    for n in names:
+        k = _norm_author(n)
+        if k and k not in seen:
+            seen.add(k)
+            out.append(n)
+    return out
+
+
+_DTT_WATCH_TTL = 1800          # dtt 关注人物缓存 30 分钟
+_DTT_WATCH_CACHE = {}           # {cfg_signature: (ts, names)}
+
+
+def _dtt_watch_authors(cfg=None, day_str=None, log=None):
+    """从 dtt 当日事件流反查「被监控/高频出现的人物」（v1.30.22）。
+
+    口径：author 带「备注:」且备注为**人名型**（非纯数字 SN / 非 dtao）的账号，
+    或当日出现 ≥3 次的活跃账号——这些人被 dtt 持续采集，其表态算重要信号。
+    只作输入里的「dtt 关注人物」提示块，不自动升级成 ★核心，避免 71 个子网所有者全变核心。
+    失败静默降级为空（不影响日报），带 30 分钟缓存。
+    """
+    c = cfg if cfg is not None else (_CFG or {})
+    sig = "%s|%s" % (day_str or "", c.get("output_dir", "exports"))
+    hit = _DTT_WATCH_CACHE.get(sig)
+    if hit and time.time() - hit[0] < _DTT_WATCH_TTL:
+        return hit[1]
+    try:
+        import collections
+        out_dir = os.path.join(HERE, c.get("output_dir", "exports"), "community")
+        pat = os.path.join(out_dir, "community_%s.json" % day_str) if day_str else \
+              os.path.join(out_dir, "community_*.json")
+        files = [pat] if day_str else sorted(glob.glob(pat))
+        authors = collections.Counter()
+        for fp in files[-2:]:
+            if not os.path.exists(fp):
+                continue
+            with open(fp, encoding="utf-8") as f:
+                data = json.load(f)
+            for e in (data.get("events") or []):
+                a = (e.get("author") or "").strip()
+                if not a:
+                    continue
+                base = a.split(",备注:")[0].strip()
+                note = a.split(",备注:")[1].strip() if ",备注:" in a else ""
+                # 备注是人名型（非纯数字 SN、非 dtao/通用词）→ 明确监控对象
+                if note and not note.isdigit() and note.lower() not in ("dtao", "tao"):
+                    authors[base] += 3
+                else:
+                    authors[base] += 1
+        names = [a for a, n in authors.most_common(12) if n >= 3]
+        _DTT_WATCH_CACHE[sig] = (time.time(), names)
+        return names
+    except Exception:
+        return []
 
 
 def _norm_author(a):
@@ -2354,7 +2443,99 @@ def _display_name(author, cfg=None):
     return re.sub(r"_\d{2,6}$", "", a).strip()
 
 
-def build_text_block(channel_name, day, items, extra_hint_items=None, cfg=None):
+_TWEET_LINK_RE = re.compile(
+    r"(?i)https?://(?:www\.)?(?:x\.com|twitter\.com)/", re.I)
+
+
+def _daily_author_ids(cfg, day_str):
+    """当日导出的 <@数字ID> → 可读名字映射（v1.30.22）。
+
+    Discord 正文里 @人 是 <@数字ID>，模型看不懂是谁，导致「谁回应谁」丢失。
+    这里从当日导出 JSON 的 author.id / author.nickname 建映射，渲染正文时替换。
+    """
+    out = {}
+    try:
+        for e in _day_exports(cfg, day_str):
+            jp = e["json"] if isinstance(e, dict) else e
+            if not os.path.exists(jp):
+                continue
+            with open(jp, encoding="utf-8") as f:
+                data = json.load(f)
+            for m in (data.get("messages") or []):
+                a = m.get("author") or {}
+                aid, nm = str(a.get("id") or ""), (a.get("nickname") or a.get("name") or "")
+                if aid and nm:
+                    out[aid] = _display_name(nm, cfg)
+    except Exception:
+        pass
+    return out
+
+
+def verify_daily_links(cfg, items, log=None):
+    """核实 DC 日报当日消息里的推文链接（v1.30.22）。
+
+    用户硬规则：链接不能剥离，要抓正文解读并总结（转发人→发布人→内容观点→
+    热度→评论观点）。复用 tweet_fetch.verify_links 的镜像正文+热度+CDP评论，
+    返回 {消息序号(1-based): [tweet_info, ...]}。失败如实标注、绝不编造。
+    单日核实条数与缓存由 tweet_fetch 统一管控，不会重复刷接口。
+    """
+    log = log or globals().get("log", print)
+    pairs = [(i, c) for i, (_r, _t, _a, c) in enumerate(items)
+             if _TWEET_LINK_RE.search(c or "")]
+    if not pairs:
+        return {}
+    try:
+        import tweet_fetch as TF
+        events = [{"content": c} for _i, c in pairs]
+        TF.verify_links(events, cfg=cfg, log=log)
+        return {idx + 1: (ev.get("_tweets") or [])
+                for (idx, _c), ev in zip(pairs, events)}
+    except Exception as e:
+        log("DC 日报推文核实失败（降级为只留原链接，禁止编造）：%s" % str(e)[:120])
+        return {}
+
+
+def _tweet_interpret_lines(tweets):
+    """把核实过的推文渲染成「发布人→正文→热度→评论观点」解读行（与 TG 群日报同口径）。"""
+    out = []
+    for tw in (tweets or []):
+        if not (tw.get("ok") and tw.get("text")):
+            out.append("    ↳ 🔗链接解读：%s；只写该消息里已有的上下文，禁止编造推文正文。"
+                       % (tw.get("note") or "内容未能核实"))
+            continue
+        who = ("发布人 %s" % tw["author"]) if tw.get("author") else "发布人未核实"
+        text = re.sub(r"\s+", " ", tw["text"]).strip()[:700]
+        out.append("    ↳ 🔗链接解读（%s）：%s" % (who, text))
+        eng = tw.get("engagement") or {}
+        eng_txt = " ".join("%s %s" % (k, v) for k, v in eng.items()
+                           if isinstance(v, int) and v >= 0)
+        if eng_txt:
+            out.append("    ↳ 热度：%s（按真实抓取数字反馈，不得改动）" % eng_txt)
+        replies = tw.get("replies") or []
+        if tw.get("replies_ok") and replies:
+            parts = ["%s：%s" % (r.get("who") or "某用户", r.get("text") or "")
+                     for r in replies[:5]]
+            out.append("    ↳ 评论观点（可见回复）：%s" % " ｜ ".join(parts))
+        else:
+            note = tw.get("reply_note") or "评论内容未能核实"
+            out.append("    ↳ 评论观点：%s；只报评论数量，禁止编造评论内容。" % note)
+    return out
+
+
+# @提及（Discord <@数字ID>）：转成可读名字，便于模型判断「谁在回应谁」。
+_MENTION_ID_RE = re.compile(r"<@!?(\d+)>")
+
+
+def _mention_label(author, author_ids):
+    """把消息正文里的 <@数字ID> 换成 @名字（当日发言者名单内的才换）。"""
+    def repl(m):
+        who = author_ids.get(m.group(1))
+        return ("@%s" % who) if who else m.group(0)
+    return _MENTION_ID_RE.sub(repl, author)
+
+
+def build_text_block(channel_name, day, items, extra_hint_items=None, cfg=None,
+                     link_map=None, author_ids=None, watch_authors=None):
     cfg = cfg if cfg is not None else (_CFG or {})
     # 发言者名单：给模型一份白名单，防止人名被音译、缩写或凭空编造
     # （只含**总结日**当天的发言者；背景资料里的人不能作为当日发言者出现）
@@ -2382,6 +2563,16 @@ def build_text_block(channel_name, day, items, extra_hint_items=None, cfg=None):
     lines.append("★核心人物（今天有发言，其每条实质发言都必须在「重要人物观点」节逐条提炼，"
                  "严禁当普通群友过滤；原文已打 ★核心 标记）：%s"
                  % ("、".join(key_present) if key_present else "今日无核心人物发言"))
+    lines.append("【对话与链接规则（必须遵守）】① 正文里 @某人 或「你/他/这个说法」等回应，"
+                 "表示当条是对上文某人的回复/质疑，须结合紧邻上下文读懂「谁在回应谁、回应什么」，"
+                 "与上文一起合并成一条完整对话链总结，写清「谁主张→谁质疑/回应→谁补充」，"
+                 "多轮对话逐轮保留，禁止只取其中一条或把回应者的观点安到被回应者头上；"
+                 "② 带「↳ 🔗链接解读」的消息，必须按四要素总结（转发人→发布人→内容观点→"
+                 "热度→评论观点），不能只写「转发了链接」。")
+    if watch_authors:
+        lines.append("dtt 监控关注人物（当日事件流里被持续采集/有归属标注，"
+                     "其在本频道的发言若出现，同等按重要人物逐条提炼，不得过滤）：%s"
+                     % "、".join(watch_authors))
     _hint = subnet_hint_block(items + list(extra_hint_items or []))
     if _hint:
         lines.append(_hint)
@@ -2404,7 +2595,17 @@ def build_text_block(channel_name, day, items, extra_hint_items=None, cfg=None):
                              % (_gap // 60, _gap % 60))
         key_tag = "★核心 " if _is_daily_key(author, cfg) else ""
         disp_author = _display_name(author, cfg)   # 正文作者名：别名映射 + 去装饰
-        lines.append("%d. [%s] <%s>%s%s %s" % (i, t, disp_author, hot, key_tag, c1))
+        # v1.30.22：<@数字ID> 换成当日发言者的可读名字，模型才能判断「谁回应谁」
+        c1 = _mention_label(c1, author_ids or {})
+        # 回复对象标记：正文以 @某人 开头，视为对该人的直接回应
+        reply_tag = ""
+        _m = re.match(r"^\s*@([\w.|\- ]{2,24})\b", c1)
+        if _m:
+            reply_tag = " ↳回复%s" % _m.group(1).strip()
+        lines.append("%d. [%s] <%s>%s%s%s %s" % (i, t, disp_author, hot, key_tag, reply_tag, c1))
+        # v1.30.22：推文链接解读（转发人→发布人→正文→热度→评论），四要素随消息同行
+        for ln in _tweet_interpret_lines((link_map or {}).get(i)):
+            lines.append(ln)
         prev_t = t
     return "\n".join(lines)
 
@@ -2854,8 +3055,10 @@ def _ensure_subnets_covered(cfg, text_block, digest, mentions, tag="", items=Non
         "你在补写一份当天聊天日报。以下子网当天在群里被明确提到，但当前日报**完全没有体现**。\n"
         "请为**每一个**缺失的子网补一条要点，格式：`- 📌 **SN编号**：<谁>对<该子网>表达了什么观点/提到什么事实>`。\n"
         "硬性要求：① 每个缺失子网一条，一个都不能漏；② 必须写清发言人和该子网，观点按原文、不得脑补；"
-        "③ 原文只是随口一句也要如实写，不要评价重要性；④ 只输出补写的条目（以 - 开头），"
-        "不要标题、不要解释、不要重复日报里已有的子网。"
+        "③ 原文只是随口一句也要如实写出那句话本身（如「某某提到 SN2」），**禁止写「未展开说明具体含义」"
+        "「原文未说明」「不展开」这类空转元说明——那等于什么都没说，是废话**；"
+        "若原文实在无法提炼出任何观点或事实，该子网就不输出条目（宁缺勿凑）；"
+        "④ 只输出补写的条目（以 - 开头），不要标题、不要解释、不要重复日报里已有的子网。"
         "\n——缺失子网的当日原文——\n%s\n——原文结束——\n" % "\n".join(lines)
     )
     try:
@@ -2865,8 +3068,10 @@ def _ensure_subnets_covered(cfg, text_block, digest, mentions, tag="", items=Non
         return digest, False
     if not patch:
         return digest, False
-    # 只保留以 - 开头的条目行，并确认每条缺失编号都出现
-    patch_lines = [ln.strip() for ln in patch.split("\n") if ln.strip().startswith("-")]
+    # 只保留以 - 开头的条目行，剔除「未展开说明具体含义」这类空转元说明（词不达意/废话）
+    _META_NOISE = re.compile(r"(?i)未展开说明|未做说明|原文未说明|不展开|没有展开|未详述")
+    patch_lines = [ln.strip() for ln in patch.split("\n")
+                   if ln.strip().startswith("-") and not _META_NOISE.search(ln)]
     patch_text = "\n".join(patch_lines)
     still = missing_subnets(patch_text, {n: mentions[n] for n in miss})
     if still:
@@ -2902,10 +3107,19 @@ def generate_digest(cfg_i, text_block, system_prompt, items, tag=""):
         if not _looks_like_daily_body(digest):
             raise RuntimeError("%s模型连续两次未输出完整日报正文，拒绝推送" % tag)
     digest = polish_digest(cfg_i, text_block, digest)
+    polished = digest                       # 完整稿备份：裁剪若把板块剪没，回退到这里
     digest = compress_digest(cfg_i, digest, 0, 1200)
     digest = strip_report_meta(digest)
     if not _looks_like_daily_body(digest):
-        raise RuntimeError("%s压缩后正文闸门：结果像元说明/残篇，拒绝推送" % tag)
+        # v1.30.22：偶发——初稿异常长（链接四要素全展开）时机械裁剪会把板块标题剪掉，
+        # 闸门误判为残篇。用户规则「关键信息不漏 > 字数上限」，宁可回退到未裁剪的完整稿
+        # （可能略超字数），也绝不因裁剪残篇而拒绝推送、整期无日报。
+        if _looks_like_daily_body(polished):
+            log("%s压缩/裁剪后正文闸门未过，回退到未裁剪完整稿（%d 字，宁超字数不漏内容）"
+                % (tag, len(re.sub(r"\s", "", polished))))
+            digest = polished
+        else:
+            raise RuntimeError("%s压缩后正文闸门：结果像元说明/残篇，拒绝推送" % tag)
     # v1.30.20：压缩轮会把「只有一句话」的子网线索当弱信号砍掉，
     # 成稿最后一步做确定性覆盖兜底——每个被提到的子网都要有「谁对哪个子网什么观点」。
     mentions = subnet_mentions(items)
@@ -3838,7 +4052,13 @@ def _build_full_text_block(cfg, channel_name, day_str, items):
     分开写容易只改一处、另一处悄悄少一层上下文。
     """
     ctx_block, ctx_items = build_context_block(cfg, day_str)
-    text_block = build_text_block(channel_name, day_str, items, extra_hint_items=ctx_items, cfg=cfg)
+    # v1.30.22：链接解读 + @提及名字映射（对话「谁回应谁」可读）
+    link_map = verify_daily_links(cfg, items, log=globals().get("log", print))
+    author_ids = _daily_author_ids(cfg, day_str)
+    watch_authors = _dtt_watch_authors(cfg, day_str)
+    text_block = build_text_block(channel_name, day_str, items, extra_hint_items=ctx_items,
+                                  cfg=cfg, link_map=link_map, author_ids=author_ids,
+                                  watch_authors=watch_authors)
     if ctx_block:
         text_block += "\n\n" + ctx_block
     sn_block = build_subnet_context_block(cfg, items, day_str=day_str)
@@ -4523,11 +4743,16 @@ def resummarize_with_feedback(cfg, day_str, feedback, targets=None):
         if not _looks_like_daily_body(digest):
             raise RuntimeError("反馈重总结连续两次未输出完整日报正文，拒绝推送（原报告未被覆盖）")
     digest = polish_digest(cfg, text_block, digest)
+    polished = digest
     digest = compress_digest(cfg, digest, 0, 1200,
                              sanitize_fn=lambda s: strip_length_tags(s))
     digest = strip_report_meta(digest)
     if not _looks_like_daily_body(digest):
-        raise RuntimeError("反馈重总结压缩后正文闸门：结果像元说明/残篇，拒绝推送（原报告未被覆盖）")
+        if _looks_like_daily_body(polished):
+            log("反馈重总结压缩后闸门未过，回退到未裁剪完整稿（宁超字数不漏内容）")
+            digest = polished
+        else:
+            raise RuntimeError("反馈重总结压缩后正文闸门：结果像元说明/残篇，拒绝推送（原报告未被覆盖）")
     digest, _ = scrub_unsupported_links(digest, items)
     # v1.30.20：同样保证每个被提到的子网都有「谁对哪个子网什么观点」
     digest, _ = _ensure_subnets_covered(cfg, text_block, digest, subnet_mentions(items), items=items)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """v1.30.5 自测：dtt 会话凭证导出/导入/恢复优先级（Cloudflare Turnstile 后）。"""
-import os, sys, json
+import os, sys, json, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -49,6 +49,18 @@ check("导出失败被报告", not r2.get("ok") and "denied" in r2.get("reason",
 
 # ---- 4. restore_session 先 open 站点再 import 再 reload，并校验 token ----
 print("-- 3. restore_session --")
+# v1.30.24 起 restore_session 会先检查存档 expiresAt，必须给一份未过期的假凭证，
+# 否则会被正确拒绝，旧断言（import 命令）自然不成立。
+_orig_ck, _orig_st = CF._COOKIES_FILE, CF._STORAGE_FILE
+_tmpdir = tempfile.TemporaryDirectory()
+CF._COOKIES_FILE = os.path.join(_tmpdir.name, "cookies.json")
+CF._STORAGE_FILE = os.path.join(_tmpdir.name, "storage.json")
+_valid_expiry = int(time.time() * 1000) + 3600_000
+with open(CF._COOKIES_FILE, "w", encoding="utf-8") as _f:
+    json.dump({"ok": True}, _f)
+with open(CF._STORAGE_FILE, "w", encoding="utf-8") as _f:
+    json.dump({"session": json.dumps({"token": "fake", "expiresAt": _valid_expiry}),
+               "user": "{}"}, _f)
 CF._run_cli_cmd = mock_cmd  # import 成功
 # 伪造凭证文件存在
 _orig_exists = CF._session_files_exist
@@ -69,14 +81,18 @@ check("有 storage import", any(c[0]=="storage" and c[1]=="import" for c in call
 check("import 前有 goto/open", any("goto" in c for c in _rcalls))
 check("import 后有 reload", any("reload" in c for c in _rcalls))
 
-# ---- 5. token 已过期 → restore 报失败 ----
+# ---- 5. token 已过期 → restore 报失败（v1.30.24 起在 import 前就拒绝）----
+with open(CF._STORAGE_FILE, "w", encoding="utf-8") as _f:
+    json.dump({"session": json.dumps({"token": "fake",
+                                      "expiresAt": int(time.time() * 1000) - 60_000}),
+               "user": "{}"}, _f)
 def mock_runcli_expired(cli, code, timeout=180):
     if "localStorage.getItem('session')" in code:
         return {"ok": False, "host": "dtt.bigcatking.cc"}
     return {"ok": True}
 CF._run_cli = mock_runcli_expired
 r4 = CF.restore_session({}, log=lambda *a: None)
-check("token过期判失败", not r4.get("ok") and "失效" in r4.get("reason", ""), str(r4))
+check("token过期判失败", not r4.get("ok") and "过期" in r4.get("reason", ""), str(r4))
 
 # ---- 6. _renew_session 优先 restore，成功时不调 auto_login ----
 print("-- 4. 恢复优先级 --")
@@ -113,6 +129,8 @@ CF._session_files_exist = _orig_exists
 CF.restore_session = _orig_restore
 CF.auto_login = _orig_auto
 CF.auth_status_raw = _orig_acl
+CF._COOKIES_FILE, CF._STORAGE_FILE = _orig_ck, _orig_st
+_tmpdir.cleanup()
 
 print("\n结果：%d PASS / %d FAIL" % (PASS, FAIL))
 sys.exit(0 if FAIL == 0 else 1)

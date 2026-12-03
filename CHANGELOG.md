@@ -8,11 +8,28 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.23** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.25** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
 
 ---
+
+## v1.30.25 — 2026-12-03
+
+**修 TG 群日报取数失败：账号密码自动登录改走真人 Edge CDP**
+
+- **根因**：10:08 `/tg_group` 失败链条——真人 Edge 会话 `expiresAt=2026-12-02 10:52` 已过期（API 401）→ CDP 群消息接口报「dtt 登录已失效」→ 回退自动化浏览器守护 → 自动填表报「找不到登录输入框（页面结构可能变了）」→ `ensure_ready` 抛「会话失效且自动恢复失败」。配置里其实有 `dtt_email/dtt_password`，但旧自动登录只走 webdriver=true 的自动化浏览器，登录页加载/渲染与真人 Edge 不一致，凭据没被用上。实测真人 Edge 登录页输入框（type=email/password）、「登录」按钮都正常，**无 Turnstile**，只是通道选错。
+- **修复**：① `dtt_cdp.js` 新增 `login` 命令：在真人 Edge 页面上下文清过期 token → 打开 `/login` → 用环境变量传入账号密码填表并点登录 → 等 session → 调 `/api/events/list` 做服务端校验 → 通过后把新 localStorage（含 session/user）落盘到 `~/.pw-browser/dtt_session_localStorage.json`（0600，不打印 token）；② `community_fetch.py` 新增 `cdp_login()`，`auto_login()` 改为**优先 CDP 真人 Edge 登录**，失败才回退旧自动化填表；③ `_run_cdp` 支持 `extra_env` 传凭据（不落进程参数/脚本）。
+- **验证**：CDP 登录实测成功（`renewed:true`，新 `expiresAt=2026-12-10 10:13`），`node dtt_cdp.js probe` API 200；修复后 TG 群取 12-02 共 **880 条**（4 个群）成功落盘。新增 `test_cdp_login_v13025.py` 10/10 通过。
+
+## v1.30.24 — 2026-12-03
+
+**修 dtt 会话过期后的「假恢复」死循环（社区日报 09:34 失败根因）**
+
+- **根因**：本地 `~/.pw-browser/dtt_session_localStorage.json` 保存于 2026-11-25，`expiresAt=2026-12-02 10:52:57`，已过期。恢复流程把过期 token import 回浏览器后，`auto_login()` 只判断「token 是否存在」就 early return（`already=true`），没有真正重新登录；自动续期成功后也没把新会话写回凭证文件，CDP 取数又无条件注入旧存档，导致 API 一直返回 401。09:34 `/community` 的日志链：CDP 401 → 回退自动化守护 → 「会话已恢复，重新取数」→ 仍 401 → 流水线失败。
+- **修复**：① `auto_login` 校验 `expiresAt`，过期则清掉旧 token 并真正走登录表单；② 自动续期成功后立刻 `save_session()` 落盘；③ `restore_session()` 拒绝导入已过期存档，避免污染浏览器；④ `dtt_cdp.js` 只在「当前 Edge 会话无效且存档未过期」时注入，不再用旧文件覆盖真人 Edge 有效登录态；⑤ 命令行 `python community_fetch.py <日期>` 在 CDP 可用时跳过自动化守护的 `auth_status()` 误判。
+- **验证**：新增 `test_dtt_session_renew_v13024.py`（9/9 通过）；修复后 CDP 直连取 12-02 数据成功（1206 条，SN 命中 732 条）；未重新生成/推送社区日报正文。
+- **仍需人工的情况**：若 dtt 登录页被 Cloudflare Turnstile 挡住、自动填表找不到输入框，则必须跑一次 `python community_fetch.py login` 在有窗口 Edge 里人工过验证并保存会话；账号密码只用于自动续期，不能绕过 Turnstile。
 
 ## v1.30.23 — 2026-12-02
 

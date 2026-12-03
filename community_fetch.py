@@ -220,7 +220,7 @@ def cdp_available(cfg=None, timeout=3):
         return False
 
 
-def _run_cdp(cmd, *args, timeout=240, cfg=None):
+def _run_cdp(cmd, *args, timeout=240, cfg=None, extra_env=None):
     """调 dtt_cdp.js，返回解析后的 result dict。"""
     if not os.path.exists(_CDP_SCRIPT):
         raise RuntimeError("缺少 CDP 取数脚本：%s" % _CDP_SCRIPT)
@@ -229,6 +229,8 @@ def _run_cdp(cmd, *args, timeout=240, cfg=None):
     cmd_list = [base[0], _CDP_SCRIPT, cmd] + [str(a) for a in args]
     env = dict(env)
     env["DTT_CDP_PORT"] = str(_cdp_port(cfg))
+    if extra_env:
+        env.update(extra_env)
     # 输出可能数百 KB，用文件重定向避免管道缓冲死锁（Windows subprocess 已知问题）
     import tempfile
     fd, out_path = tempfile.mkstemp(prefix="dtt_cdp_", suffix=".json")
@@ -340,7 +342,17 @@ _JS_LOGIN = r"""
 // 导航/等待在 daemon 沙箱里做（这里才有 page）；DOM 操作在页面上下文里做。
 // 注意：page.evaluate 里没有 page 对象，也不能 await DOM 方法——之前的实现踩了这两个坑。
 const sess0 = await page.evaluate(() => JSON.parse(localStorage.getItem('session') || 'null'));
-if (sess0 && sess0.token) return { ok: true, already: true };
+// v1.30.24：必须校验 expiresAt。旧逻辑只看 token 是否存在，
+// restore_session 导入过期凭证后会被误判为「已登录」，直接跳过真正的登录。
+const valid0 = sess0 && sess0.token && !(sess0.expiresAt && Date.now() > sess0.expiresAt);
+if (valid0) return { ok: true, already: true };
+// 有过期 token 时先清掉，否则前端可能继续按已登录态渲染，找不到登录输入框。
+if (sess0) {
+  await page.evaluate(() => {
+    localStorage.removeItem('session');
+    localStorage.removeItem('user');
+  });
+}
 // 确保在登录页
 const host = await page.evaluate(() => location.hostname);
 if (!host) {
@@ -391,11 +403,37 @@ return { ok: false, err: '登录后未见 session；页面提示：' + bodyTxt }
 """
 
 
+def cdp_login(cfg=None, log=print):
+    """v1.30.25：用真人 Edge CDP + 本地凭据自动登录 dtt 并落盘新会话。
+
+    自动化守护浏览器（webdriver=true）登录会被 Cloudflare / 页面加载差异卡住，
+    实测报「找不到登录输入框」；真人 Edge 登录页结构正常且无 Turnstile，
+    因此凭据自动续期优先走 CDP，失败再回退旧自动化通道。
+    """
+    cfg = cfg or {}
+    email = (cfg.get("dtt_email") or "").strip()
+    password = cfg.get("dtt_password") or ""
+    if not email or not password:
+        return {"ok": False, "reason": "未配置 dtt_email/dtt_password"}
+    if not cdp_available(cfg):
+        return {"ok": False, "reason": "真人 Edge CDP 端口不可用"}
+    try:
+        res = _run_cdp("login", timeout=120, cfg=cfg,
+                       extra_env={"DTT_LOGIN_EMAIL": email, "DTT_LOGIN_PASSWORD": password})
+    except Exception as e:
+        return {"ok": False, "reason": "CDP 自动登录失败：%s" % e}
+    if res.get("ok") and res.get("renewed"):
+        log("dtt 会话已用本地凭据经真人 Edge 自动续期%s" %
+            ("（%s）" % res.get("email") if res.get("email") else ""))
+        return {"ok": True, "email": res.get("email", ""), "via": "cdp"}
+    return {"ok": False, "reason": res.get("error") or "CDP 自动登录未成功"}
+
+
 def auto_login(cfg=None, log=print):
     """用 config 里的本地凭据自动登录 dtt 续期。返回 {ok, reason}。
 
     - 未配置 dtt_email/dtt_password：返回 ok=False 并提示填本地凭据或手动登录。
-    - 配置了：在浏览器里填表登录（勾「记住我」），成功后 session 由浏览器现取。
+    - 配置了：优先真人 Edge CDP 登录（v1.30.25），失败再回退自动化浏览器填表。
     凭据只存本地 config.json（已 gitignore），不进项目代码、不落对话。
     """
     cfg = cfg or {}
@@ -405,6 +443,11 @@ def auto_login(cfg=None, log=print):
         return {"ok": False, "reason":
                 "dtt 会话已失效。要在本地配置 dtt_email/dtt_password 后自动续期"
                 "（等价于长期免手动登录），或在 Edge 里手动登录 dtt.bigcatking.cc。"}
+    # v1.30.25：真人 Edge CDP 是主通道（webdriver=false，过 Cloudflare）
+    lr = cdp_login(cfg, log=log)
+    if lr.get("ok"):
+        return lr
+    log("CDP 自动登录不可用（%s），回退自动化浏览器…" % str(lr.get("reason"))[:100])
     cli = _pw_cli(cfg)
     code = _JS_LOGIN.replace("__SITE__", json.dumps(SITE_ORIGIN)).replace("__ARGS__",
         json.dumps({"email": email, "password": password,
@@ -418,6 +461,11 @@ def auto_login(cfg=None, log=print):
         if res.get("renewed"):
             log("dtt 会话已用本地凭据自动续期%s" %
                 ("（%s）" % res.get("email") if res.get("email") else ""))
+            # v1.30.24：自动续期拿到的新 token 必须立刻落盘，否则下次守护重启 /
+            # CDP 取数还会注入旧凭证，表现成「恢复了但马上又失效」。
+            saved = save_session(cfg, log=log)
+            if not saved.get("ok"):
+                log("自动续期成功但保存会话失败：%s" % saved.get("reason"))
         return {"ok": True}
     return {"ok": False, "reason": res.get("err") or "自动登录未成功"}
 
@@ -451,6 +499,17 @@ def restore_session(cfg=None, log=print):
     """
     if not _session_files_exist():
         return {"ok": False, "reason": "无已保存的 dtt 会话凭证"}
+    # v1.30.24：过期的存档不能再 import。旧逻辑把过期 session 写回浏览器，
+    # 后续 auto_login 只判断 token 存在就 early return，形成假恢复死循环。
+    try:
+        with open(_STORAGE_FILE, encoding="utf-8") as f:
+            saved_storage = json.load(f)
+        saved_session = json.loads(saved_storage.get("session") or "null")
+        if saved_session and saved_session.get("expiresAt") \
+                and float(saved_session["expiresAt"]) <= time.time() * 1000:
+            return {"ok": False, "reason": "已保存的 dtt 会话已过期，需用本地凭据自动登录或人工重新登录"}
+    except Exception as e:
+        return {"ok": False, "reason": "读取已保存会话失败：%s" % e}
     cli = _pw_cli(cfg)
     ensure_site = r"""
 const h = await page.evaluate(() => location.hostname);
@@ -975,8 +1034,18 @@ if __name__ == "__main__":
         sys.exit(0 if r.get("ok") else 1)
     day = args[0] if args else (
         datetime.datetime.now(TZ) - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
-    st = auth_status(cfg)
-    print("会话状态：", st)
-    if st.get("ok"):
+    # v1.30.24：优先 CDP 真人 Edge 时，自动化守护的 localStorage 状态不代表
+    # 真实登录态（实测 CDP 可取数但 auth_status 报失效）。直接交给 fetch_day
+    # 走 CDP；只有 CDP 不可用时才做旧式会话检查。
+    if cdp_available(cfg):
+        print("会话状态：CDP 真人 Edge 直连（跳过自动化守护会话检查）")
+        ok = True
+    else:
+        st = auth_status(cfg)
+        print("会话状态：", st)
+        ok = st.get("ok")
+    if ok:
         d = fetch_day(day, cfg)
         print("统计：", json.dumps(d["stats"], ensure_ascii=False)[:600])
+    else:
+        raise SystemExit(1)

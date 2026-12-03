@@ -85,7 +85,9 @@ async function fetchRange(start, end) {
     out({ ok: false, error: '当前页面非 dtt，请在真人 Edge 打开 dtt 并保持登录' });
     return;
   }
-  // 从落盘凭证注入 session（不导航/不刷新，避免触发校验跳 /login）
+  // 从落盘凭证注入 session（不导航/不刷新，避免触发校验跳 /login）。
+  // v1.30.24：只在「当前 Edge 会话无效」且「存档未过期」时注入，
+  // 否则过期的旧存档会覆盖真人 Edge 里仍然有效的登录态。
   let inject = null;
   try {
     const f = path.join(process.env.USERPROFILE || '', '.pw-browser', 'dtt_session_localStorage.json');
@@ -93,7 +95,16 @@ async function fetchRange(start, end) {
   } catch (_) {}
   const result = await page.evaluate(async (args) => {
     const S = args.start, E = args.end;
-    if (args.inject) {
+    const cur = JSON.parse(localStorage.getItem('session') || 'null');
+    const curValid = cur && cur.token && !(cur.expiresAt && Date.now() > cur.expiresAt);
+    let injValid = false;
+    if (args.inject && args.inject.session) {
+      try {
+        const s = JSON.parse(args.inject.session);
+        injValid = !!(s && s.token && !(s.expiresAt && Date.now() > s.expiresAt));
+      } catch (_) {}
+    }
+    if (!curValid && injValid) {
       localStorage.setItem('session', args.inject.session);
       if (args.inject.user) localStorage.setItem('user', args.inject.user);
     }
@@ -293,6 +304,93 @@ async function groupMessages(argsJson) {
   out(result);
 }
 
+// v1.30.25：用真人 Edge CDP 自动登录 dtt（账号密码从环境变量读，不落盘到脚本）。
+// 自动化守护浏览器会被 Cloudflare 判 webdriver=true / 页面结构加载不全，导致
+// 「找不到登录输入框」；真人 Edge 无此问题，登录页结构也已实测正常。
+async function cdpLogin() {
+  const email = process.env.DTT_LOGIN_EMAIL || '';
+  const password = process.env.DTT_LOGIN_PASSWORD || '';
+  if (!email || !password) return out({ ok: false, error: '未传入 DTT_LOGIN_EMAIL/DTT_LOGIN_PASSWORD' });
+  const { page } = await connectPage();
+  try {
+    if (!page.url().includes('dtt.bigcatking.cc')) {
+      await page.goto(ORIGIN, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    }
+    // 过期 token 先清掉，避免前端按已登录态渲染导致看不到登录框。
+    await page.evaluate(() => {
+      localStorage.removeItem('session');
+      localStorage.removeItem('user');
+    });
+    await page.goto(ORIGIN + '/login', { waitUntil: 'domcontentloaded', timeout: 60000 });
+    try { await page.waitForSelector('input[type=email]', { timeout: 20000 }); }
+    catch (_) { return out({ ok: false, error: '登录页未渲染出邮箱输入框（可能被 Cloudflare 拦截）' }); }
+    const fill = await page.evaluate((args) => {
+      const setVal = (el, v) => {
+        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      const u = document.querySelector('input[type=email], input[name=email], input[autocomplete=email]');
+      const p = document.querySelector('input[type=password], input[name=password]');
+      if (!u || !p) return { ok: false, error: '找不到登录输入框' };
+      setVal(u, args.email);
+      setVal(p, args.password);
+      const rm = document.querySelector('input[type=checkbox]');
+      if (rm && !rm.checked) rm.click();
+      const btn = Array.from(document.querySelectorAll('button'))
+        .find(b => /登录|sign in|login/i.test((b.innerText || b.textContent || '')));
+      if (!btn) return { ok: false, error: '找不到登录按钮' };
+      btn.click();
+      return { ok: true };
+    }, { email, password });
+    if (!fill.ok) return out(fill);
+    // 等 session 落 localStorage
+    let sess = null;
+    for (let i = 0; i < 40; i++) {
+      await new Promise(r => setTimeout(r, 500));
+      sess = await page.evaluate(() => JSON.parse(localStorage.getItem('session') || 'null'));
+      if (sess && sess.token) break;
+    }
+    if (!sess || !sess.token) {
+      const body = await page.evaluate(() => (document.body.innerText || '').slice(0, 300));
+      return out({ ok: false, error: '登录后未见 session；页面提示：' + body });
+    }
+    // 服务端校验（本地 expiresAt 可能不准）
+    const verified = await page.evaluate(async () => {
+      const s = JSON.parse(localStorage.getItem('session') || 'null');
+      if (!s || !s.token) return false;
+      try {
+        const r = await fetch('/api/events/list?limit=1&sortBy=ingested_at&sortOrder=DESC', {
+          headers: { Authorization: 'Bearer ' + s.token }
+        });
+        return r.status === 200;
+      } catch (_) { return false; }
+    });
+    if (!verified) return out({ ok: false, error: '登录后 API 校验失败（token 未被服务端接受）' });
+    // 新会话立刻落盘，供自动化通道/守护重启恢复使用（不打印 token）
+    const storage = await page.evaluate(() => {
+      const o = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        o[k] = localStorage.getItem(k);
+      }
+      return o;
+    });
+    try {
+      const f = path.join(process.env.USERPROFILE || '', '.pw-browser', 'dtt_session_localStorage.json');
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, JSON.stringify(storage), { mode: 0o600 });
+    } catch (e) {
+      return out({ ok: false, error: '登录成功但保存会话失败：' + String(e) });
+    }
+    const user = await page.evaluate(() => JSON.parse(localStorage.getItem('user') || '{}'));
+    out({ ok: true, renewed: true, email: user.email || '', expiresAt: sess.expiresAt || null });
+  } catch (e) {
+    out({ ok: false, error: String(e && e.message || e) });
+  }
+}
+
 // 抓推文评论（v1.30.17）：用 CDP 开一个临时标签访问 x.com 推文页，
 // 从 article 列表提取可见回复（第 1 条为原推、其后为评论），抓完立即关闭临时标签，
 // 不影响已登录的 dtt 页面。X 改版后 data-testid 不可靠，改用 article.innerText。
@@ -365,6 +463,7 @@ async function tweetReplies(tweetId) {
     else if (cmd === 'snchannel') await snChannel(process.argv[3]);
     else if (cmd === 'groupmessages') await groupMessages(process.argv[3]);
     else if (cmd === 'tweetreplies') await tweetReplies(process.argv[3]);
+    else if (cmd === 'login') await cdpLogin();
     else out({ ok: false, error: 'unknown cmd: ' + cmd });
   } catch (e) {
     out({ ok: false, error: String(e && e.message || e) });

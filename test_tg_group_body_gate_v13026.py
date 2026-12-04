@@ -97,5 +97,18 @@ check("②SN74 Gittensor 不重复编号",
 check("裸 SN44 仍补编号名",
       T.normalize_sn_names("SN44", _names) == "SN44 Score")
 
+# v1.30.27：分群讨论改为社区日报式「人物：观点一句话」——提示词不得再要三段式
+sp = T.TG_GROUP_SYSTEM_PROMPT
+check("提示词不再要求三段式", "必须凑齐三段" not in sp and "每条讨论必须同时有" not in sp
+      and "人物一句话" in sp)
+check("提示词要求讨论归集", "归集到同一条" in sp and "人物与观点" in sp)
+check("提示词要求提问必带答复", "提问必带答复状态" in sp and "无人回复" in sp)
+_in = T.build_input(
+    {"events": [{"groupId": "1", "groupName": "g", "author": "a@u",
+                 "content": "SN44 is up today", "occurredAt": 1}],
+     "bounds": {}, "day": "2026-12-03"}, {})[0]
+check("输入含讨论归集提示", "讨论归集" in _in)
+check("输入含提问答复提示", "提问必带答复" in _in and "无人回复" in _in)
+
 print("\n结果：%d PASS / %d FAIL" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

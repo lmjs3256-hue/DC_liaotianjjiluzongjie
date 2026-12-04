@@ -182,7 +182,7 @@ def _body_clean(e):
     return body.strip()
 
 
-def _tweet_lines(e):
+def _tweet_lines(e, cfg=None):
     """把核实过的推文正文 + 热度 + 评论附到消息行后（v1.30.17 推文四要素）。
 
     转发人取消息作者（上层 build_input 已在行首给出），这里给出：
@@ -194,7 +194,24 @@ def _tweet_lines(e):
             out.append("  ↳ 🔗推文核实：%s；只写该消息里已有的上下文，禁止编造推文正文。"
                        % (tw.get("note") or "内容未能核实"))
             continue
-        who = ("发布人 %s" % tw["author"]) if tw.get("author") else "发布人未核实"
+        # 发布人名是 X 账号名：只去「名字_名字」这类重复辨识码（如
+        # SN91 cascade@SN91 cascade → SN91 cascade），保留括号里的 @handle
+        # （社区日报四要素要求「发布人 @handle」完整呈现）。不用 _simplify_name，
+        # 它会把「SN91 cascade」截成「SN91」丢掉项目名。
+        who = "发布人未核实"
+        if tw.get("author"):
+            author = str(tw["author"]).strip()
+            # 「X@Y」且 Y 去掉非字母数字后等于 X → 只留 X
+            if "@" in author and "(" not in author and "（" not in author:
+                head, tail = author.split("@", 1)
+                norm = lambda s: re.sub(r"[^a-z0-9]", "", s.lower())
+                nh, nt = norm(head), norm(tail)
+                # tail 就是 head，或 tail 是 head 的重复（SN91 cascade_SN91 cascade）
+                if nh and (nh == nt or nh in nt and len(nt) <= len(nh) * 2):
+                    author = head.strip()
+            author = re.sub(r"_\d{2,6}$", "", author).strip()
+            if author:
+                who = "发布人 %s" % author
         line = "  ↳ 🔗推文核实（%s）：%s" % (who, CD._clean(tw["text"], TF.MAX_TWEET_CHARS))
         out.append(line)
         # 热度：能取到几个写几个
@@ -326,6 +343,12 @@ def build_input(payload, cfg=None):
         "",
         "【铁律】以下都是群聊原文，混有观点、传闻、喊单、玩笑。按「有人说」处理，"
         "不写成既定事实；不补原文没有的数字/人名/SN；不贴原始链接；中文短句、词必达意。",
+        "【讨论归集】同一群内前后相邻、围绕同一子网/事件的消息常是同一场讨论的接力、"
+        "质疑与回应；输出「分群讨论」时须把这场讨论合并为一条「人物：观点」一句话，"
+        "用分号串起各人立场，不得拆成多条，也不得张冠李戴。",
+        "【提问必带答复】若某条是提问/追问（如「何时上线」「有没有数据」「谁回复」），"
+        "在输入里前后文找是否有人作答：有则把「XX 回复：要点」并入同一条；"
+        "通篇无人作答就明确写「无人回复」，不能只写问题不写答复状态。",
         "",
         "【子网名称对照（硬性写法）】",
         "  ".join("SN%d %s" % (s, sn_names[s]) for s in sorted(sn_names)) or "（本次未识别到具体子网）",
@@ -349,7 +372,7 @@ def build_input(payload, cfg=None):
             author = _display_author(e.get("author"), cfg)
             t = e.get("_time") or "??:??"
             lines.append("- [%s][%s] %s" % (t, author, CD._clean(body, MAX_MSG_CHARS)))
-            lines.extend(_tweet_lines(e))
+            lines.extend(_tweet_lines(e, cfg))
             n += 1
             if n >= MAX_PER_GROUP:
                 lines.append("  …（该群另有 %d 条已省略）" % (len(es) - n))
@@ -374,7 +397,7 @@ def build_input(payload, cfg=None):
                 e.get("groupName") or "",
                 _display_author(e.get("author"), cfg),
                 CD._clean(body, MAX_MSG_CHARS)))
-            lines.extend(_tweet_lines(e))
+            lines.extend(_tweet_lines(e, cfg))
 
     stats = {
         "total": len(events),
@@ -400,8 +423,16 @@ TG_GROUP_SYSTEM_PROMPT = (
     "格式「**SN53 engy**（N 条）」下接 1-2 条要点；同一 SN 的多条零散播报合并成一句，"
     "不逐条复述机器人腔。名称严格取输入的「子网名称对照」，查不到才只写 SN编号）\n"
     "**💬 分群讨论**（按群名分组，如 Hanlin.AI / Subnet Summer - τ；"
-    "每条必须凑齐三段：**①话题**（与 Bittensor 哪个子网/机制相关，标 SN）"
-    "→ **②人物**（用输入里的显示名）→ **③观点**（他真正的立场：看多/看空/质疑/依据/指向）；"
+    "**格式对齐社区日报「👀 人物与观点」**：每条一句「**人物**（用输入里的显示名）："
+    "回复/接话谁 + 他真正的立场（看多/看空/质疑/依据/指向）」，"
+    "**禁止写「①话题→②人物→③观点」三段式、禁止话题标签/箭头/破折号**，"
+    "话题与 SN 线索自然写进这一句话里（标 SN），不单列；"
+    "**同一话题的多人接力、质疑、回应、补充归集到同一条**："
+    "按「谁主张→谁质疑→谁回应/补充」用分号串成一句，别把同一场讨论拆成多条、"
+    "也别把无关讨论硬并到一条；"
+    "**凡是提问/求解答/追问类发言（如「谁回复」「什么时候上线」「有没有数据」），"
+    "必须在本条末尾写清是否有人回复（当天群内可见范围内）：有人答就写「XX 回复：要点」并归集进同一条，"
+    "无人答就明确写「无人回复」——绝不允许只写问题不写答复状态**；"
     "玩笑调侃如实写、不硬拔高；与子网无关的话题不列）\n"
     "**🔗 推文核实**（输入里带「↳ 🔗推文核实」的消息逐条写全**四要素**："
     "**①转发人**（群内转发者，用显示名）→ **②发布人**（输入「发布人 XXX」里的推文作者）"
@@ -415,9 +446,12 @@ TG_GROUP_SYSTEM_PROMPT = (
     "严禁当普通群友合并或一句带过；人名用输入里的显示名，如 const、iuac、rrik）\n"
     "**💡 一句话总结**（当天群内情绪与主线，一句收束）\n"
     "\n"
-    "【三段式与推文核实（最高优先级）】\n"
-    "- 每条讨论必须同时有「话题（标 SN）+ 人物 + 观点」，缺任一不算合格；"
-    "观点要写清词达意的立场，不写「已准备接入」这种没头没尾的表述。\n"
+    "【人物一句话观点与推文核实（最高优先级）】\n"
+    "- 「💬 分群讨论」每条是「**人物**：一句话观点」，人物和观点必须都有，"
+    "**不写①/②/③话题标签**；观点写清词达意的立场，不写「已准备接入」这种没头没尾的表述。"
+    "同一话题多人的回复/质疑/补充合并成一条、各人立场用分号分开，不拆成多条。\n"
+    "- **提问必带答复状态（硬性）**：任何人提问/追问/求解答，本条末尾必须写「**XX 回复：要点**」"
+    "或「**无人回复**」，不能只写问题就结束；回复者用输入里的显示名，答复内容照原文提炼、不得编造。\n"
     "- 转发推特链接的消息，**必须写全四要素：转发人→发布人→内容观点→热度与评论观点**"
     "（输入已在「↳ 🔗推文核实 / 热度 / 评论观点」给出），不能只点出人物和「转发链接」；"
     "正文是英文的翻成中文短句再提炼，标清关联 SN。\n"

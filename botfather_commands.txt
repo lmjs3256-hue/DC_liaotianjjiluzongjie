@@ -6,7 +6,7 @@ community_yesterday - 昨日社区日报（dtt版，昨日00:00→当前）
 community - 社区日报（默认昨日，可跟日期/nopush）
 community_confirm - 确认社区日报冲突（分步引导：SN 结论）
 community_reconfirm - 按人工确认重推社区日报确认版
-tg_group - TG群消息日报（分步选群/日期；也可 /tg群今日）
+tg_group - TG群消息日报（分步选群/日期；也可 /群消息）
 tg_group_today - 今日TG群消息日报（4活跃群）
 tg_group_yesterday - 昨日TG群消息日报
 model - 大模型平台切换（/model sn53|sn28，大小写随意）
@@ -19,6 +19,8 @@ watch - 查看潜力观察/跨日热点(可跟天数, 如 /watch 7)
 repush - 补推已生成的日报(可跟日期与 tg/feishu)
 retry - 按反馈重总结，或重做刚出过的子网投研
 kb - 子网知识库周更状态（/kb update 立即校对）
+whitelist - 白名单管理（仅管理员；添加/删除/列表/开启/关闭）
+wl - 白名单管理同义命令（/wl 添加 数字ID 或 @用户名）
 keyboard - 重新显示底部按钮栏
 hidekeyboard - 收起底部按钮栏
 help - 显示帮助

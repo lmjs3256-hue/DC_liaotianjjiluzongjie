@@ -302,7 +302,7 @@ community_yesterday - 昨日社区日报（dtt版，昨日00:00→当前）
 community - 社区日报（默认昨日，可跟日期/nopush）
 community_confirm - 确认社区日报冲突（分步引导：SN 结论）
 community_reconfirm - 按人工确认重推社区日报确认版
-tg_group - TG群消息日报（分步选群/日期；也可 /tg群今日）
+tg_group - TG群消息日报（分步选群/日期；也可 /群消息）
 tg_group_today - 今日TG群消息日报（4活跃群）
 tg_group_yesterday - 昨日TG群消息日报
 model - 大模型平台切换（/model sn53|sn28，大小写随意）
@@ -315,14 +315,19 @@ watch - 查看潜力观察/跨日热点(可跟天数, 如 /watch 7)
 repush - 补推已生成的日报(可跟日期与 tg/feishu)
 retry - 按反馈重总结，或重做刚出过的子网投研
 kb - 子网知识库周更状态（/kb update 立即校对）
+whitelist - 白名单管理（仅管理员；添加/删除/列表/开启/关闭）
+wl - 白名单管理同义命令（/wl 添加 数字ID 或 @用户名）
 keyboard - 重新显示底部按钮栏
 hidekeyboard - 收起底部按钮栏
 help - 显示帮助
    ```
    > 上面这段也单独存成了 `botfather_commands.txt`，打开全选复制即可，不会带缩进。
-   中文别名同样有效：`/社区今日`=community_today、`/社区昨日`=community_yesterday
-   （`/社区` 不带参数也=昨日）、`/水聊`=water、`/投研`=research、
-   `/档案`=archive_list、`/模型`=model、`/重总结`=retry、`/收起`=hidekeyboard 等。
+   > **BotFather 的 `/setcommands` 只注册 ASCII 命令名**，所以中文别名不能写进菜单，
+   > 但在 TG 里直接发同样有效：`/社区今日`=community_today、`/社区昨日`=community_yesterday
+   > （`/社区` 不带参数也=昨日）、`/水聊`=water、`/投研`=research、
+   > `/档案`=archive_list、`/模型`=model、`/重总结`=retry、`/收起`=hidekeyboard、
+   > `/白名单`=whitelist 等。白名单命令只有管理员能用；`@用户名` 解析不了时，
+   > **回复对方消息发 `/白名单 添加`** 最稳。
    另外两类**不用斜杠**的输入：裸编号 `29` / `SN29` / `#29` 直接出投研；
    `ss58地址，8回购地址` 直接补录回购地址。分步确认时用 `/取消` 退出。
 

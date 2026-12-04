@@ -24,10 +24,13 @@ TG 指令监听：在你的 Telegram 对话里发命令，直接触发 pipeline�
   /repush 2026-10-23 feishu    仅补推飞书
   <ss58地址>，<SN编号> <备注>  补录回购地址（如 5FX6...，8回购地址）
 
-授权规则（开放模式）：
-  - 任意会话、任意用户发来的指令都会被处理（已取消「仅本人可触发」限制）。
-  - 每日真实导出仍受 pipeline 内置节流保护（默认每天最多 2 次、间隔 ≥12h），
-    因此即使多人反复触发，单日 user token 实际导出次数也被限制，不会敞开口消耗。
+授权规则（v1.30.28 白名单模式）：
+  - config.whitelist_mode=true 时只放行 tg_admin_ids + allowed_user_ids；
+    管理员恒放行，且只有管理员能增删白名单/切开关（权限每条消息重读，立即生效）。
+  - 管理命令：/白名单 列表、/白名单 添加 <TG数字ID|@用户名>、/白名单 删除 <...>、
+    /白名单 开启|关闭；添加/删除也可「回复对方消息 + 发命令」，自动取对方 ID。
+  - 不配 whitelist_mode 且 allowed_user_ids 为空时仍是开放模式（老行为）。
+  - 每日真实导出仍受 pipeline 内置节流保护（默认每天最多 2 次、间隔 ≥12h）。
 
 运行（建议本机开机自启 / 后台常驻，且 Clash 系统代理开着）：
   python tg_listener.py
@@ -70,6 +73,197 @@ def log(msg):
             f.write(line)
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------------------
+# 白名单 / 管理员授权（v1.30.28）
+#
+# 设计：
+#   - config.whitelist_mode=true → 只放行 tg_admin_ids + allowed_user_ids；
+#   - 未配置 whitelist_mode 时兼容旧口径：allowed_user_ids 非空即视为白名单模式；
+#   - 管理员恒在放行集合内，且只有管理员能增删白名单 / 切换开关；
+#   - 权限每次从磁盘读配置，命令写盘后下一条消息立即生效，不需要重启监听。
+# ---------------------------------------------------------------------------
+def _id_list(value):
+    """配置里的 ID 统一成字符串集合（去重保序）。"""
+    if value is None:
+        return []
+    if isinstance(value, (str, int)):
+        value = [value]
+    out = []
+    for x in value:
+        s = str(x).strip()
+        if s and s not in out:
+            out.append(s)
+    return out
+
+
+def _access_cfg(cfg=None):
+    return cfg if cfg is not None else (P._CFG or P.load_config())
+
+
+def _whitelist_enabled(cfg=None):
+    c = _access_cfg(cfg)
+    if "whitelist_mode" in c:
+        return bool(c.get("whitelist_mode"))
+    return bool(_id_list(c.get("allowed_user_ids")))  # 兼容旧配置
+
+
+def _admin_ids(cfg=None):
+    return _id_list(_access_cfg(cfg).get("tg_admin_ids"))
+
+
+def _allowed_ids(cfg=None):
+    """白名单成员 + 管理员（管理员隐式放行）。"""
+    ids = _id_list(_access_cfg(cfg).get("allowed_user_ids"))
+    for admin in _admin_ids(cfg):
+        if admin not in ids:
+            ids.append(admin)
+    return ids
+
+
+def _is_admin(from_id, cfg=None):
+    return str(from_id or "") in _admin_ids(cfg)
+
+
+def _is_allowed(from_id, cfg=None):
+    if not _whitelist_enabled(cfg):
+        return True
+    return str(from_id or "") in _allowed_ids(cfg)
+
+
+def _current_allowed_users(cfg=None):
+    """喂给按钮回调的放行列表；开放模式返回空列表（回调据此不拦截）。"""
+    return list(_allowed_ids(cfg)) if _whitelist_enabled(cfg) else []
+
+
+def _save_config(cfg):
+    """原子写回 config.json 并同步内存缓存（凭据不进日志）。"""
+    tmp = P.CONFIG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, P.CONFIG_PATH)
+    try:
+        os.chmod(P.CONFIG_PATH, 0o600)
+    except Exception:
+        pass
+    P._CFG = cfg
+
+
+def _wl_target(args, msg):
+    """解析白名单目标：优先显式数字 ID/@用户名，其次取被回复消息的发送者。"""
+    for token in args:
+        s = str(token).strip()
+        if re.fullmatch(r"\d{3,15}", s):
+            return s
+        if s.startswith("@") and len(s) > 1:
+            try:
+                cfg = P._CFG or P.load_config()
+                resp = tg_api(cfg["telegram_bot_token"], "getChat",
+                              {"chat_id": s}, timeout=10)
+                if resp.get("ok") and resp.get("result"):
+                    return str(resp["result"]["id"])
+            except Exception as e:
+                log("解析 TG 用户名失败（忽略）：%s" % e)
+            return None
+    reply = (msg or {}).get("reply_to_message") or {}
+    rid = str((reply.get("from") or {}).get("id") or "").strip()
+    return rid or None
+
+
+def _whitelist_command(text, chat_id, from_id=None, msg=None):
+    """管理员专属：/白名单 添加|删除|列表|开启|关闭。返回是否已消费。"""
+    parts = (text or "").strip().split()
+    if not parts or not parts[0].startswith("/"):
+        return False
+    cmd = parts[0].lstrip("/").lower().split("@")[0]
+    aliases = ("白名单", "白名单添加", "白名单删除", "白名单列表", "白名单开启",
+               "白名单关闭", "wl", "whitelist")
+    if cmd not in aliases:
+        return False
+    if not _is_admin(from_id):
+        safe_send(chat_id, "⛔ 仅管理员可管理白名单（config.tg_admin_ids）。")
+        return True
+
+    if cmd in ("白名单开启", "白名单关闭"):
+        action = "on" if cmd == "白名单开启" else "off"
+        rest = parts[1:]
+    elif cmd == "白名单添加":
+        action, rest = "add", parts[1:]
+    elif cmd == "白名单删除":
+        action, rest = "remove", parts[1:]
+    elif cmd == "白名单列表":
+        action, rest = "list", parts[1:]
+    else:
+        action = (parts[1].lower() if len(parts) > 1 else "help")
+        rest = parts[2:]
+
+    cfg = P.load_config()
+    users = _id_list(cfg.get("allowed_user_ids"))
+
+    if action in ("help", "?", "帮助"):
+        safe_send(chat_id,
+                  "🔐 白名单管理（仅管理员）\n"
+                  "/白名单 列表\n"
+                  "/白名单 添加 <TG数字ID 或 @用户名>  也可回复对方消息直接发此命令\n"
+                  "/白名单 删除 <TG数字ID 或 @用户名>  同样可回复对方消息\n"
+                  "/白名单 开启|关闭  切换白名单模式\n"
+                  "管理员 %s 人，白名单 %s 人" %
+                  (len(_admin_ids(cfg)), len(users)))
+        return True
+    if action in ("list", "ls", "列表"):
+        admins = _admin_ids(cfg)
+        lines = ["🔐 白名单模式：%s" % ("开启" if _whitelist_enabled(cfg) else "关闭"),
+                 "管理员：%s" % ("、".join(admins) or "（未配置）"),
+                 "白名单成员（%d）：%s" % (len(users), "、".join(users) or "（空）")]
+        safe_send(chat_id, "\n".join(lines))
+        return True
+    if action in ("on", "open", "enable", "开启"):
+        cfg["whitelist_mode"] = True
+        _save_config(cfg)
+        log("TG 白名单模式已开启（管理员 %s）" % from_id)
+        safe_send(chat_id, "✅ 已开启白名单模式：仅管理员与白名单成员可触发指令。")
+        return True
+    if action in ("off", "close", "disable", "关闭"):
+        cfg["whitelist_mode"] = False
+        _save_config(cfg)
+        log("TG 白名单模式已关闭（管理员 %s）" % from_id)
+        safe_send(chat_id, "✅ 已关闭白名单模式：开放给任意会话/用户触发。")
+        return True
+    if action in ("add", "new", "添加", "增加", "开通", "+"):
+        target = _wl_target(rest, msg)
+        if not target:
+            safe_send(chat_id, "请给 TG 数字 ID / @用户名，或回复对方的消息再发 /白名单 添加。")
+            return True
+        if target in users:
+            safe_send(chat_id, "ℹ️ %s 已在白名单中。" % target)
+            return True
+        users.append(target)
+        cfg["allowed_user_ids"] = users
+        cfg["whitelist_mode"] = True
+        _save_config(cfg)
+        log("TG 白名单新增 %s（管理员 %s）" % (target, from_id))
+        safe_send(chat_id, "✅ 已把 %s 加入白名单，下一条指令即生效。" % target)
+        return True
+    if action in ("remove", "del", "delete", "删除", "移除", "撤销", "-"):
+        target = _wl_target(rest, msg)
+        if not target:
+            safe_send(chat_id, "请给 TG 数字 ID / @用户名，或回复对方的消息再发 /白名单 删除。")
+            return True
+        if target not in users:
+            safe_send(chat_id, "ℹ️ %s 不在白名单中（管理员无法从白名单删除）。" % target)
+            return True
+        users.remove(target)
+        cfg["allowed_user_ids"] = users
+        cfg["whitelist_mode"] = True
+        _save_config(cfg)
+        log("TG 白名单删除 %s（管理员 %s）" % (target, from_id))
+        safe_send(chat_id, "✅ 已把 %s 移出白名单，下一条指令即生效。" % target)
+        return True
+
+    safe_send(chat_id, "看不懂的操作：%s\n发 /白名单 看用法。" % action)
+    return True
 
 
 def _arc_label():
@@ -154,6 +348,12 @@ HELP = (
     "   投研会以链上身份为准核对名称，并按你的反馈逐条修正后重推\n"
     "   反馈带「专题」二字 = 专题总结模式：不修正日报，而是从最近几天已有记录里\n"
     "   还原该专题的原文人物观点并推送。例：/retry 总结SN127专题并推送，还原原文人物观点\n"
+    "🔐 /白名单 管理指令（仅管理员；命令 /wl 同义）：\n"
+    "   /白名单 列表          查看模式、管理员与白名单成员\n"
+    "   /白名单 添加 12345678  添加成员（也可回复对方消息直接发此命令）\n"
+    "   /白名单 删除 12345678  移除成员（同样可回复对方消息）\n"
+    "   /白名单 开启|关闭     切换白名单模式（关闭=回到开放模式）\n"
+    "   支持 @用户名；非白名单成员发任何指令都会被忽略。\n"
     "/help 显示本帮助\n"
     "/keyboard 重新显示底部按钮栏（回复后会自动收起）\n"
     "/收起 立即收起底部按钮栏（/hidekeyboard 同义）\n"
@@ -1734,7 +1934,7 @@ def _wallet_add(sn, address, note, chat_id):
                  "（来源标记为人工补录 source=manual，后续自动归档不会覆盖）"))
 
 
-def handle(text, chat_id):
+def handle(text, chat_id, from_id=None, msg=None):
     text = (text or "").strip()
     if not text:
         return
@@ -1752,6 +1952,9 @@ def handle(text, chat_id):
     parts = text.split()
     # 群里发指令可能带 @机器人名（/digest@Dtao_ribao_bot），剥掉后缀再匹配
     cmd = parts[0].lstrip("/").lower().split("@")[0]
+    # 白名单管理命令优先（管理员专属）：必须在裸编号/地址解析之前拦下。
+    if _whitelist_command(text, chat_id, from_id, msg):
+        return
     # 发「ss58地址 + SN编号 + 备注」= 自动收录为该子网的回购地址（人工补录）。
     # 放在裸编号之前：地址消息含数字，先让地址解析器判定，避免任何歧义。
     if not parts[0].startswith("/"):
@@ -2192,9 +2395,8 @@ def main():
     token = cfg.get("telegram_bot_token")
     if not token:
         log("未配置 telegram_bot_token，退出"); return
-    # 可选白名单：配了 allowed_user_ids 才限制仅这些用户触发；不配（默认）则开放给任何人。
-    # 每日真实导出次数仍受 pipeline 内置节流保护，多人反复触发也不会敞开口消耗 token。
-    allowed_users = [str(u) for u in (cfg.get("allowed_user_ids") or []) if u]
+    # 白名单模式（v1.30.28）：管理员可随时用 /白名单 增删成员、切开关，
+    # 权限每条消息都从磁盘重读，改完立刻生效，不必重启监听。
 
     # 启动即探测通道 + 跳过历史消息，只处理之后的新指令
     try:
@@ -2215,10 +2417,11 @@ def main():
         offset = 0
         log("启动清空历史失败（忽略）：%s" % e)
 
-    if allowed_users:
-        log("TG 指令监听已启动（白名单模式：仅 %s 可触发）... Ctrl+C 停止" % allowed_users)
+    if _whitelist_enabled(cfg):
+        log("TG 指令监听已启动（白名单模式：管理员 %s；成员 %s）... Ctrl+C 停止"
+            % (_admin_ids(cfg), _allowed_ids(cfg)))
     else:
-        log("TG 指令监听已启动（开放模式：任意会话/任意用户均可触发，每日导出节流保护）... Ctrl+C 停止")
+        log("TG 指令监听已启动（开放模式：任意会话/任意用户均可触发；/白名单 开启 可切白名单）... Ctrl+C 停止")
 
     # 知识库周更：每 7 天校对一次子网名/业务并同步已建档案。
     # 交给监听进程托管（而不是另注册一个计划任务），这样只需保证监听活着，
@@ -2263,6 +2466,14 @@ def main():
                 continue
             for u in resp.get("result", []):
                 offset = u["update_id"] + 1
+                # 权限每次重读：管理员刚增删的白名单下一条就生效，不用重启监听。
+                try:
+                    cur_cfg = P.load_config()
+                    P._CFG = cur_cfg
+                except Exception as e:
+                    cur_cfg = cfg
+                    log("重载权限配置失败（沿用本次启动配置）：%s" % e)
+                allowed_users = _current_allowed_users(cur_cfg)
                 # 内联按钮回调（TG 群日报分步选群）：独立于文本消息分发。
                 # 必须 answerCallbackQuery，否则客户端按钮一直转圈。
                 cq = u.get("callback_query") or {}
@@ -2281,8 +2492,8 @@ def main():
                 from_id = str(msg.get("from", {}).get("id", ""))
                 if not msg.get("text"):
                     continue
-                if allowed_users and from_id not in allowed_users:
-                    log("忽略非白名单用户 %s 的指令（开放模式需清空 allowed_user_ids）" % from_id)
+                if not _is_allowed(from_id, cur_cfg):
+                    log("忽略非白名单用户 %s 的指令（需管理员用 /白名单 添加）" % from_id)
                     continue
                 # 幂等去重：同一条消息（同一 update 或同 chat+message_id）只处理一次。
                 # 多实例、或进程重启后 offset 回退时，靠这一层兜底避免重复推送。
@@ -2300,7 +2511,7 @@ def main():
                     _LAST_CHAT_ID[0] = chat_id
                 # 单条指令处理异常绝不影响主循环（第二层兜底）
                 try:
-                    handle(msg.get("text"), chat_id)
+                    handle(msg.get("text"), chat_id, from_id, msg)
                 except Exception as e:
                     log("处理指令异常（已忽略，监听继续）：%s" % e)
         except KeyboardInterrupt:

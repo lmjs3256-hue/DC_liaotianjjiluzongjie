@@ -29,6 +29,8 @@
   "telegram_bot_token": "PASTE_BOT_TOKEN",
   "telegram_chat_id": "-1000000000000",
   "allowed_user_ids": [],
+  "whitelist_mode": false,
+  "tg_admin_ids": [],
   "timezone": "Asia/Shanghai",
   "push_enabled": true,
   "max_exports_per_day": 2,

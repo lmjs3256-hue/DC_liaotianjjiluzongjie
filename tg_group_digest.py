@@ -256,30 +256,34 @@ def normalize_sn_names(text, names):
 
     items = sorted(((int(s), str(n)) for s, n in names.items()),
                    key=lambda x: -len(x[1]))
+    # \w 在 Python 默认匹配 Unicode 数字/圈号（① ② 也是 \w），会让
+    # 「①SN44 Score」这类正确写法被步骤 0 漏掉、步骤 3 又补一次编号，
+    # 变成「①SN44 SN44 Score」。边界统一限定 ASCII 字母数字。
+    B, A = r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])"
     # 0) 已经正确的「SN41 Almanac」（含 **加粗**）先保护
     for sn, nm in items:
-        pat = re.compile(r"(?<![\w])SN\s*%d\s+%s(?![\w])" % (sn, re.escape(nm)), re.I)
+        pat = re.compile(r"%sSN\s*%d\s+%s%s" % (B, sn, re.escape(nm), A), re.I)
         text = pat.sub(lambda m: _keep(m.group(0)), text)
 
     # 1) 「SN AlMANAC」这类漏编号
     for sn, nm in items:
-        pat = re.compile(r"(?<![\w])SN\s+(?:\*\*)?%s(?:\*\*)?(?![\w])" % re.escape(nm), re.I)
+        pat = re.compile(r"%sSN\s+(?:\*\*)?%s(?:\*\*)?%s" % (B, re.escape(nm), A), re.I)
         text = pat.sub(lambda m: _keep("SN%d %s" % (sn, nm)), text)
 
     # 2) 「SN41（Almanac）」这类括号补名
     for sn, nm in items:
-        pat = re.compile(r"(?<![\w])SN\s*%d\s*[（(]\s*%s\s*[）)](?![\w])"
-                         % (sn, re.escape(nm)), re.I)
+        pat = re.compile(r"%sSN\s*%d\s*[（(]\s*%s\s*[）)]%s"
+                         % (B, sn, re.escape(nm), A), re.I)
         text = pat.sub(lambda m: _keep("SN%d %s" % (sn, nm)), text)
 
     # 3) 只写名字（Almanac / 「Almanac 子网」）
     for sn, nm in items:
-        pat = re.compile(r"(?<![\w])%s(?:\s*子网)?(?![\w])" % re.escape(nm), re.I)
+        pat = re.compile(r"%s%s(?:\s*子网)?%s" % (B, re.escape(nm), A), re.I)
         text = pat.sub(lambda m: _keep("SN%d %s" % (sn, nm)), text)
 
     # 4) 只写编号（SN41）
     for sn, nm in items:
-        pat = re.compile(r"(?<![\w])SN\s*%d(?![\w])" % sn, re.I)
+        pat = re.compile(r"%sSN\s*%d%s" % (B, sn, A), re.I)
         text = pat.sub(lambda m: _keep("SN%d %s" % (sn, nm)), text)
 
     for k, v in stash.items():
@@ -452,6 +456,27 @@ TG_GROUP_SYSTEM_PROMPT = (
 )
 
 
+def _looks_like_tg_group_body(text):
+    """判断生成结果是不是一份完整 TG 群日报正文（防残篇/元说明被当正文推送）。
+
+    2026-12-04 事故：kimi-k3.1-pro 偶发把 API 响应 JSON
+    （`[{"type":"text","text":"{\\"status\\":\\"success\\"...}"}]`，38 token）
+    当正文吐出，TG 群日报**没有正文闸门**（DC 日报/社区日报都有），
+    直接落盘并推送飞书+TG，用户收到一段废 JSON。这里补上同款闸门。
+    """
+    s = re.sub(r"\s", "", text or "")
+    if len(s) < 150:
+        return False
+    marks = ("群内热点", "子网动态", "分群讨论", "推文核实", "关键人物观点", "一句话总结")
+    return sum(1 for w in marks if w in s) >= 2
+
+
+def _tg_group_retry_prompt(system_prompt):
+    return (system_prompt + "\n\n【上一轮没有输出完整日报正文，只输出了 API 响应残片/说明】"
+            "这次必须直接输出 TG 群消息日报正文（🔥 群内热点 / 📢 子网动态 / 💬 分群讨论 / "
+            "💡 一句话总结小节），不要写任何 JSON、状态码、操作说明或「已梳理」之类的话。")
+
+
 def _out_dir(cfg=None):
     return TGF._out_dir(cfg)
 
@@ -541,6 +566,16 @@ def run_tg_group_day(cfg, day_str, log=print, push=True, group_id=None):
     gen_cfg["deepseek_max_tokens"] = max(int(cfg.get("deepseek_max_tokens", 2500) or 2500), 6000)
     digest = P.call_llm(gen_cfg, text_block, system_prompt=TG_GROUP_SYSTEM_PROMPT)
     digest = P.sanitize_digest(digest)
+    # 正文闸门（v1.30.26）：与 DC 日报/社区日报对齐。模型偶发吐 API 响应 JSON / 工具调用
+    # 标记 / 元说明（实测 38 token 的 `{"status":"success"...}` 被当正文推送）。严格指令
+    # 重试一次，仍失败则拒绝落盘/推送，保留上一版正常稿，不让废稿覆盖并推给用户。
+    if not _looks_like_tg_group_body(digest):
+        log("TG群日报正文闸门：生成结果像残篇/API响应（%d 字），严格指令重试一次…"
+            % len(re.sub(r"\s", "", digest or "")))
+        digest = P.sanitize_digest(P.call_llm(
+            gen_cfg, text_block, system_prompt=_tg_group_retry_prompt(TG_GROUP_SYSTEM_PROMPT)))
+        if not _looks_like_tg_group_body(digest):
+            raise RuntimeError("TG群日报模型连续两次未输出完整正文，拒绝落盘/推送（保留上次报告）")
     # 兜底清理模型吐出的人名串（复用社区日报的清理）
     try:
         digest = CD.strip_name_dump(digest, log=log)
@@ -551,6 +586,9 @@ def run_tg_group_day(cfg, day_str, log=print, push=True, group_id=None):
         digest = normalize_sn_names(digest, stats.get("sn_names") or {})
     except Exception as e:
         log("子网写法统一失败（忽略）：%s" % e)
+    if not _looks_like_tg_group_body(digest):
+        raise RuntimeError("TG群日报清洗后正文不完整（不足 150 字或板块缺失），"
+                           "拒绝落盘/推送，保留上次报告")
 
     # 3) 落盘（单群用独立文件名，不覆盖全群日报）
     out_dir = _out_dir(cfg)

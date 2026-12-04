@@ -8,11 +8,19 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.25** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.26** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
 
 ---
+
+## v1.30.26 — 2026-12-04
+
+**修 TG 群日报正文闸门缺失：废稿（API 响应 JSON）被当日报推送**
+
+- **根因**：09:54 `/tg_group` 生成时，kimi-k3.1-pro 偶发只回 38 token 的飞书 API 响应残片 `[{"type":"text","text":"{\"status\":\"success\",...}"}]`（复现时又回过一次 agent 工具调用标记 `<|open|>tools<|sep|>`）。DC 日报有 `_looks_like_daily_body()` 闸门、社区日报有 `_looks_like_community_body()` 闸门，**唯独 TG 群日报没有**，`call_llm` 返回什么就落盘并推送飞书+TG——用户收到一段废 JSON。
+- **修复**：① `tg_group_digest` 新增 `_looks_like_tg_group_body()`（≥150 字 + ≥2 个板块名）+ `_tg_group_retry_prompt()`；生成后闸门不过 → 严格指令重试一次 → 仍不过直接抛错，拒绝落盘/推送，保留上一版正常稿；清洗链后再加一道最终闸门。② 修复 `normalize_sn_names()` 的编号重复：Python `\w` 在 Unicode 下把圈号 `①` 等当单词字符，导致「①SN44 Score」被误判为裸名再补一次编号变成「①SN44 SN44 Score」；边界统一改 ASCII `[A-Za-z0-9]`。
+- **验证**：新增 `test_tg_group_body_gate_v13026.py` 12/12（拦截 API 响应/工具标记/元说明/残篇，放行正常稿，闸门失败不落盘不推送，圈号+SN 不重复）。12-03【Subnet Summer - τ】群日报已重出推送（4937 字节，热点/分群讨论/推文核实四要素齐全，11 个子网落档）。
 
 ## v1.30.25 — 2026-12-03
 

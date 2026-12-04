@@ -151,22 +151,70 @@ def _save_config(cfg):
     P._CFG = cfg
 
 
-def _wl_target(args, msg):
-    """解析白名单目标：优先显式数字 ID/@用户名，其次取被回复消息的发送者。"""
+# username→数字ID 本地反查表（v1.30.29）：Telegram getChat 用 @用户名 只能解析
+# 「公开频道/群组」与「机器人已收到过其消息的用户」，普通群成员常返回 chat not found。
+# 因此把机器人真实见过的每条消息里的 from.username→from.id 记下来，@用户名 优先查这里。
+_TG_USERNAME_IDS = {}
+
+
+def _remember_username(frm):
+    """从一条消息的 from 字段沉淀 username→id（小写、去 @），供 /白名单 反查。"""
+    frm = frm or {}
+    uid = str(frm.get("id") or "").strip()
+    uname = str(frm.get("username") or "").strip().lstrip("@").lower()
+    if uid and uname:
+        _TG_USERNAME_IDS[uname] = uid
+
+
+def _chat_not_found_hint(tag):
+    """@用户名 解析失败时的可操作回执（明确原因 + 三条可行做法）。"""
+    return (
+        "❌ @%s 无法解析为 Telegram 数字 ID。\n"
+        "Telegram Bot API 的 getChat(@用户名) 只能解析「公开频道/群组」或「机器人已收到过其消息的用户」，"
+        "普通群成员（尤其机器人开着群隐私模式时）会返回 chat not found——这不是白名单功能出错。\n"
+        "请用下面任一方式：\n"
+        "  ① 回复对方任意一条消息，直接发 /白名单 添加（最稳）\n"
+        "  ② 让对方私聊机器人发条消息（如 /help），之后 /白名单 添加 @用户名 即可解析\n"
+        "  ③ 直接用对方的数字 ID：/白名单 添加 <数字ID>" % tag
+    )
+
+
+def _wl_target(args, msg, err=None):
+    """解析白名单目标：显式数字 ID → @用户名（本地缓存→getChat）→ 被回复消息发送者。
+
+    err: 可选 list，@用户名 解析失败时把可操作原因写回，供上层回执（不写则仅记日志）。
+    """
     for token in args:
         s = str(token).strip()
         if re.fullmatch(r"\d{3,15}", s):
             return s
         if s.startswith("@") and len(s) > 1:
+            key = s[1:].lower()
+            hit = _TG_USERNAME_IDS.get(key)
+            if hit:
+                return hit
             try:
                 cfg = P._CFG or P.load_config()
                 resp = tg_api(cfg["telegram_bot_token"], "getChat",
                               {"chat_id": s}, timeout=10)
                 if resp.get("ok") and resp.get("result"):
-                    return str(resp["result"]["id"])
+                    uid = str(resp["result"]["id"])
+                    _TG_USERNAME_IDS[key] = uid  # 成功也缓存，下次零请求
+                    return uid
+                desc = (resp.get("description") or "") if isinstance(resp, dict) else str(resp)
+            except urllib.error.HTTPError as e:
+                try:
+                    body = json.loads(e.read().decode("utf-8", "replace"))
+                    desc = body.get("description", str(e))
+                except Exception:
+                    desc = str(e)
             except Exception as e:
-                log("解析 TG 用户名失败（忽略）：%s" % e)
-            return None
+                desc = str(e)
+            log("解析 TG 用户名 %s 失败：%s" % (s, desc))
+            if err is not None:
+                err.append(_chat_not_found_hint(s[1:]))
+            # 不立即返回：若同时回复了对方消息，仍可用回复对象兜底
+            break
     reply = (msg or {}).get("reply_to_message") or {}
     rid = str((reply.get("from") or {}).get("id") or "").strip()
     return rid or None
@@ -232,9 +280,11 @@ def _whitelist_command(text, chat_id, from_id=None, msg=None):
         safe_send(chat_id, "✅ 已关闭白名单模式：开放给任意会话/用户触发。")
         return True
     if action in ("add", "new", "添加", "增加", "开通", "+"):
-        target = _wl_target(rest, msg)
+        err = []
+        target = _wl_target(rest, msg, err=err)
         if not target:
-            safe_send(chat_id, "请给 TG 数字 ID / @用户名，或回复对方的消息再发 /白名单 添加。")
+            safe_send(chat_id, err[0] if err else
+                      "请给 TG 数字 ID / @用户名，或回复对方的消息再发 /白名单 添加。")
             return True
         if target in users:
             safe_send(chat_id, "ℹ️ %s 已在白名单中。" % target)
@@ -247,9 +297,11 @@ def _whitelist_command(text, chat_id, from_id=None, msg=None):
         safe_send(chat_id, "✅ 已把 %s 加入白名单，下一条指令即生效。" % target)
         return True
     if action in ("remove", "del", "delete", "删除", "移除", "撤销", "-"):
-        target = _wl_target(rest, msg)
+        err = []
+        target = _wl_target(rest, msg, err=err)
         if not target:
-            safe_send(chat_id, "请给 TG 数字 ID / @用户名，或回复对方的消息再发 /白名单 删除。")
+            safe_send(chat_id, err[0] if err else
+                      "请给 TG 数字 ID / @用户名，或回复对方的消息再发 /白名单 删除。")
             return True
         if target not in users:
             safe_send(chat_id, "ℹ️ %s 不在白名单中（管理员无法从白名单删除）。" % target)
@@ -2489,7 +2541,12 @@ def main():
                     continue
                 msg = u.get("message") or {}
                 chat_id = str(msg.get("chat", {}).get("id", ""))
-                from_id = str(msg.get("from", {}).get("id", ""))
+                from_info = msg.get("from") or {}
+                from_id = str(from_info.get("id", ""))
+                # 沉淀 username→id：对方发过一条消息后，管理员就能 /白名单 添加 @用户名
+                _remember_username(from_info)
+                # 被回复消息的发送者也可反查（管理员回复对方消息发命令的兜底）
+                _remember_username((msg.get("reply_to_message") or {}).get("from") or {})
                 if not msg.get("text"):
                     continue
                 if not _is_allowed(from_id, cur_cfg):

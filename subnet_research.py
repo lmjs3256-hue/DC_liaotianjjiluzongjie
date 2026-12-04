@@ -3016,6 +3016,42 @@ RESEARCH_VERIFY_PROMPT = (
 )
 
 
+# ------------------------------------------------------------------ 正文闸门
+_RESEARCH_BODY_MARKS = ("重要事件时间线", "当前数据", "收入与回购", "预期跟踪")
+# 模型偶发把「我是谁 / 请给输入」这类身份说明当报告吐出（12-04 SN117 实测 85 字），
+# 这些词绝不可能出现在一份四段投研正文里。
+_RESEARCH_META_PATTERNS = (
+    "我是kimi", "我是moonshot", "我是ai", "我是人工智能", "请提供输入",
+    "请提供具体问题", "我会按要求", "我会按照", "关于我们子网的买方研究任务",
+    "作为ai", "作为人工智能", "已按要求生成", "校对说明", "改前原样校对",
+)
+
+
+def _looks_like_research_body(text):
+    """判断生成结果是不是一份完整投研正文（防身份说明/残篇被当报告落盘推送）。
+
+    2026-12-04 事故：SN117 的主模型初稿只有 85 字「我是 Kimi…请提供输入…
+    我会按要求生成四段式报告」。校对轮只按字数判缩水/扩写，把废稿原样保留；
+    代码随后又把社区动态/频道补充拼上去，最终推送了一个只有尾巴两段、
+    四段骨架全缺的怪格式。这里补上结构闸门，与 DC/社区/TG 日报对齐。
+    """
+    s = re.sub(r"\s", "", text or "")
+    if len(s) < 120:
+        return False
+    low = s.lower()
+    if any(p in low for p in _RESEARCH_META_PATTERNS):
+        return False
+    return all(m in s for m in _RESEARCH_BODY_MARKS)
+
+
+def _research_retry_prompt(system_prompt):
+    return (system_prompt + "\n\n【上一轮没有输出完整投研正文，只输出了身份说明/残篇/元信息】"
+            "这次必须直接输出完整四段正文：**🗓 重要事件时间线** / **📊 当前数据** / "
+            "**💰 收入与回购** / **📌 预期跟踪**，每段至少一行。"
+            "没有数据就老实写「未获取」或「本期无重大事件」，"
+            "不要写「我是谁」「请提供输入」、操作说明或任何自我介绍。")
+
+
 # ------------------------------------------------------------------ 素材拼装
 def _arc_block(arc, days=14, cap_per_day=260):
     out, total = [], 0
@@ -4691,6 +4727,23 @@ def run_research(cfg, sn_arg, targets=None, days=14, log=print, llm=None, push=T
         digest = pipeline.strip_length_tags(digest or "")
     except Exception:
         pass
+    # 正文闸门（v1.30.30）：与 DC/社区/TG 日报对齐。12-04 SN117 主模型只回 85 字
+    # 身份说明，校对轮按字数判定反而保留废稿，社区/频道补充拼上去后成了怪格式。
+    # 这里先拦结构：不是四段正文就严格指令重试一次；仍失败拒绝落盘/推送，
+    # 如实报生成失败，绝不用无关信息凑字数。
+    if not _looks_like_research_body(digest):
+        log("投研正文闸门：初稿像身份说明/残篇（%d 字），严格指令重试一次…"
+            % len(re.sub(r"\s", "", digest or "")))
+        try:
+            digest = pipeline.strip_length_tags(
+                llm(text_block, _research_retry_prompt(research_prompt(days, max_chars=max_chars))) or "")
+        except Exception as e:
+            log("投研正文闸门重试失败（%s）" % e)
+            digest = ""
+        if not _looks_like_research_body(digest):
+            raise RuntimeError("投研正文闸门：模型连续两次未输出完整四段报告"
+                               "（时间线/当前数据/收入与回购/预期跟踪），拒绝落盘/推送；"
+                               "本期判为生成失败，不补无关信息")
     # 二次校对：核对数字/来源标记/传闻降级（失败不阻断，报告仍可用）
     # 注意 sanitize_fn 必须传恒等函数：投研报告要保留英文来源标签与人名，
     # 日报那套 sanitize_digest 会把英文全译成中文，反而破坏来源可追溯性。
@@ -4839,6 +4892,11 @@ def run_research(cfg, sn_arg, targets=None, days=14, log=print, llm=None, push=T
         if not (v.get("items") or v.get("recent") or v.get("facts") or v.get("posts")):
             return "%s✓（本期无内容）" % k
         return "%s✓" % k
+
+    # 终检：校对/压缩/社区动态与频道补充拼装都可能重写正文，落盘前再验一次四段骨架。
+    if not _looks_like_research_body(digest):
+        raise RuntimeError("投研清洗后正文闸门：四段骨架缺失/混入元说明，拒绝落盘/推送"
+                           "（不让废稿覆盖档案，也不拿社区尾巴凑成一篇）")
 
     with open(path, "w", encoding="utf-8") as f:
         f.write("# %s\n\n> 生成于 %s ｜ 数据源：%s\n> 抓取状态：%s\n\n%s\n" % (

@@ -112,10 +112,15 @@ GOOD = [("无数据如实写", VALID_NO_DATA), ("正常稿", VALID_NORMAL)]
 for name, text in BAD:
     check("拦截：" + name, not SR._looks_like_research_body(text), repr(text[:60]))
 for name, text in GOOD:
-    check("放行：" + name, SR._looks_like_research_body(text), repr(text[:60]))
+    # 初稿闸门只验模型负责的四段；终检还要有代码插入的「项目介绍」
+    check("放行四段（初稿）：" + name,
+          SR._looks_like_research_body(text, require_intro=False), repr(text[:60]))
+    with_intro = "**🎯 项目介绍**\nSN117 everyframe.studio 是 Bittensor 子网，主打逐帧视频精加工。\n\n" + text
+    check("放行五段（终检）：" + name, SR._looks_like_research_body(with_intro), repr(text[:60]))
 
 retry = SR._research_retry_prompt("原系统提示词")
 check("重试提示含四段", all(w in retry for w in ("重要事件时间线", "当前数据", "收入与回购", "预期跟踪")))
+check("重试提示声明介绍由代码生成", "项目介绍" in retry and "不要写" in retry)
 check("重试提示禁身份说明", "不要写" in retry and "请提供输入" in retry)
 
 

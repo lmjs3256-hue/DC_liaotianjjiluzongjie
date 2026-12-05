@@ -178,6 +178,70 @@ def _names_in_feedback(feedback):
     return out or cands[:1]
 
 
+def _business_in_feedback(feedback):
+    """用户反馈是否在说「业务/定位变了」。
+
+    只认明确业务词，避免把「改名为 Zils」误判成业务变更而多调一次模型。
+    """
+    s = (feedback or "").strip()
+    if not s:
+        return False
+    words = ("业务", "主营", "做什么", "做啥", "现在做", "改成", "改做",
+             "转为", "转型", "不再做", "产品是", "服务是", "项目是",
+             "业务描述", "业务变更", "介绍")
+    return any(w in s for w in words)
+
+
+_BUSINESS_RECHECK_PROMPT = (
+    "你是投研资料校对员。用户反馈指出某子网的业务/定位可能变了，"
+    "请结合【本次抓取素材】重新判断它现在做什么。\n"
+    "只输出一句中文，不超过 80 字，通俗说明这个子网现在的主营业务；"
+    "不要写来源、不要写推理过程、不要写「可能/或将」；"
+    "证据不足就只写「业务描述待复核」。"
+)
+
+
+def _project_intro_block(meta, feedback="", llm=None, text_block="", log=print):
+    """生成报告开头的「🎯 项目介绍」板块；返回 (板块文本, 旧描述若被复核改写)。
+
+    默认**不调模型**：知识库/档案里的中文描述已经够用，固定信息没必要烧 token。
+    只有人工反馈明确提到业务变更时，才用本次已抓素材做一次定向复核；
+    复核失败就写「待复核」，绝不拿旧描述冒充已核实。
+    """
+    sn = int(meta.get("sn") or 0)
+    name = (meta.get("name") or "").strip() or "未收录"
+    old = (meta.get("desc") or "").strip().rstrip("。. ")
+    desc = old
+    changed_from = ""
+    if _business_in_feedback(feedback):
+        log("人工业务反馈：重新复核 SN%d 当前业务（不直接沿用旧描述）" % sn)
+        payload = (
+            "【子网】SN%d %s\n【知识库旧描述】%s\n【用户反馈】%s\n"
+            "【本次抓取素材（节选）】\n%s"
+            % (sn, name, old or "未收录", feedback, (text_block or "")[-6000:]))
+        try:
+            raw = (llm(payload, system_prompt=_BUSINESS_RECHECK_PROMPT) if llm else "") or ""
+            line = re.sub(r"\s+", " ", raw).strip().strip('"“”').split("\n")[0].strip().rstrip("。. ")
+            if (not line or len(line) > 100 or "业务描述待复核" in line
+                    or any(p in line.lower() for p in _RESEARCH_META_PATTERNS)):
+                raise RuntimeError("复核输出不可用：%s" % line[:40])
+            desc = line
+            changed_from = old
+        except Exception as e:
+            log("业务复核失败（%s），项目介绍写待复核" % e)
+            desc = "业务描述待复核（用户反馈：%s）" % (feedback or "")[:60].rstrip("。. ")
+            changed_from = old
+    if not desc:
+        desc = "业务描述未获取"
+    if desc.startswith("SN") or "是 Bittensor" in desc:
+        line = desc
+    elif desc.startswith(("业务描述", "未获取")):
+        line = "SN%d %s 是 Bittensor 子网，%s。" % (sn, name, desc)
+    else:
+        line = "SN%d %s 是 Bittensor 子网，主打%s。" % (sn, name, desc)
+    return "**🎯 项目介绍**\n" + line, changed_from
+
+
 def apply_chain_name(meta, chain, feedback=None, log=print):
     """用链上现名校正 meta；名字变了要说出来，不能默默替换。
 
@@ -2880,7 +2944,9 @@ _RESEARCH_PROMPT_TMPL = (
     "10. **X 贴文只能按输入里的原文引用**：不要把英文长段落直接照搬，翻成中文、保留关键英文专有名词；"
     "标了「生态账号提及」的是第三方转述，**不得**写成「官方宣布」；"
     "链接要不要给都可以，但作者名与日期必须准确。\n"
-    "\n【输出结构（只有这四段，严格按顺序，不要加别的段）】\n"
+    "\n【输出结构】\n"
+    "**开头的「🎯 项目介绍」由代码层生成，你不要写这一段**；"
+    "你只写下面四段，严格按顺序，不要加别的段：\n"
     "\n**🗓 重要事件时间线**（报告主体，占 50%% 以上篇幅；外部资讯并入本段并标红）\n"
     "**每行一条，以 `- ` 开头，条与条之间不要空行**。格式固定为：`- 月-日 · 事件 · 验证状态`\n"
     "- **日期写法**：同一份报告里年份只出现一次。**首条**写 `2026-10-30`，"
@@ -3017,7 +3083,7 @@ RESEARCH_VERIFY_PROMPT = (
 
 
 # ------------------------------------------------------------------ 正文闸门
-_RESEARCH_BODY_MARKS = ("重要事件时间线", "当前数据", "收入与回购", "预期跟踪")
+_RESEARCH_BODY_MARKS = ("项目介绍", "重要事件时间线", "当前数据", "收入与回购", "预期跟踪")
 # 模型偶发把「我是谁 / 请给输入」这类身份说明当报告吐出（12-04 SN117 实测 85 字），
 # 这些词绝不可能出现在一份四段投研正文里。
 _RESEARCH_META_PATTERNS = (
@@ -3027,13 +3093,16 @@ _RESEARCH_META_PATTERNS = (
 )
 
 
-def _looks_like_research_body(text):
+def _looks_like_research_body(text, require_intro=True):
     """判断生成结果是不是一份完整投研正文（防身份说明/残篇被当报告落盘推送）。
 
     2026-12-04 事故：SN117 的主模型初稿只有 85 字「我是 Kimi…请提供输入…
     我会按要求生成四段式报告」。校对轮只按字数判缩水/扩写，把废稿原样保留；
     代码随后又把社区动态/频道补充拼上去，最终推送了一个只有尾巴两段、
     四段骨架全缺的怪格式。这里补上结构闸门，与 DC/社区/TG 日报对齐。
+
+    v1.30.31：终检要求五段（含代码插入的「项目介绍」）；初稿/重试闸门
+    只验模型负责的四段，因为项目介绍是后面由代码拼上去的。
     """
     s = re.sub(r"\s", "", text or "")
     if len(s) < 120:
@@ -3041,13 +3110,15 @@ def _looks_like_research_body(text):
     low = s.lower()
     if any(p in low for p in _RESEARCH_META_PATTERNS):
         return False
-    return all(m in s for m in _RESEARCH_BODY_MARKS)
+    marks = _RESEARCH_BODY_MARKS if require_intro else _RESEARCH_BODY_MARKS[1:]
+    return all(m in s for m in marks)
 
 
 def _research_retry_prompt(system_prompt):
     return (system_prompt + "\n\n【上一轮没有输出完整投研正文，只输出了身份说明/残篇/元信息】"
-            "这次必须直接输出完整四段正文：**🗓 重要事件时间线** / **📊 当前数据** / "
+            "这次必须直接输出四段正文：**🗓 重要事件时间线** / **📊 当前数据** / "
             "**💰 收入与回购** / **📌 预期跟踪**，每段至少一行。"
+            "开头「🎯 项目介绍」由代码层自动生成，你不要写。"
             "没有数据就老实写「未获取」或「本期无重大事件」，"
             "不要写「我是谁」「请提供输入」、操作说明或任何自我介绍。")
 
@@ -4574,6 +4645,15 @@ def run_research(cfg, sn_arg, targets=None, days=14, log=print, llm=None, push=T
     # 知识库 Astrid / 链上 Zils）。抓不到链上数据时保留知识库值，不阻断投研。
     log("   名称核对：链上身份（taostats）…")
     meta = apply_chain_name(meta, chain_name(sn, log=log), log=log)
+    # 业务描述优先用子网档案里人工复核过的 biz：知识库 subnets.json 是离线快照，
+    # 业务偶尔会变，用户反馈复核后写回档案，下期不该再退回旧描述。
+    _arc_biz = ((prev_arc or {}).get("biz") or "").strip()
+    if (_arc_biz and re.search(r"[\u4e00-\u9fff]", _arc_biz)
+            and _arc_biz != (meta.get("desc") or "").strip()):
+        log("   业务描述按子网档案复核值更新：「%s」→「%s」"
+            % ((meta.get("desc") or "未收录")[:40], _arc_biz[:40]))
+        meta["desc"] = _arc_biz
+        meta["desc_source"] = "子网档案（人工复核）"
     if feedback:
         # 用户反馈里的名称同样要能纠正错误：即使链上抓取失败，也要采信用户。
         _fb_names = _names_in_feedback(feedback)
@@ -4731,7 +4811,7 @@ def run_research(cfg, sn_arg, targets=None, days=14, log=print, llm=None, push=T
     # 身份说明，校对轮按字数判定反而保留废稿，社区/频道补充拼上去后成了怪格式。
     # 这里先拦结构：不是四段正文就严格指令重试一次；仍失败拒绝落盘/推送，
     # 如实报生成失败，绝不用无关信息凑字数。
-    if not _looks_like_research_body(digest):
+    if not _looks_like_research_body(digest, require_intro=False):
         log("投研正文闸门：初稿像身份说明/残篇（%d 字），严格指令重试一次…"
             % len(re.sub(r"\s", "", digest or "")))
         try:
@@ -4740,7 +4820,7 @@ def run_research(cfg, sn_arg, targets=None, days=14, log=print, llm=None, push=T
         except Exception as e:
             log("投研正文闸门重试失败（%s）" % e)
             digest = ""
-        if not _looks_like_research_body(digest):
+        if not _looks_like_research_body(digest, require_intro=False):
             raise RuntimeError("投研正文闸门：模型连续两次未输出完整四段报告"
                                "（时间线/当前数据/收入与回购/预期跟踪），拒绝落盘/推送；"
                                "本期判为生成失败，不补无关信息")
@@ -4868,6 +4948,15 @@ def run_research(cfg, sn_arg, targets=None, days=14, log=print, llm=None, push=T
         digest, _tstat = sort_cap_timeline(digest, log=log)
     except Exception as e:
         log("时间线倒序/限条跳过（%s）" % e)
+    # 🎯 项目介绍（v1.30.31）：代码层生成并放在最前面。默认不调模型；
+    # 只有人工反馈明确说业务变了，才用本次素材做一次定向复核。
+    if "项目介绍" in digest:
+        digest, _ = _take_section(digest, "项目介绍")
+    _intro, _biz_changed = _project_intro_block(
+        meta, feedback=feedback, llm=llm, text_block=text_block, log=log)
+    digest = (_intro + "\n\n" + digest).strip()
+    if _biz_changed:
+        meta["biz_changed_from"] = _biz_changed
     title = "🔬 SN%d %s · 重要事件跟踪报告（%s）" % (
         sn, meta["name"] or "未收录", datetime.datetime.now(TZ).strftime("%m-%d"))
     d = A.sn_dir(arc_dir, sn)
@@ -4893,10 +4982,10 @@ def run_research(cfg, sn_arg, targets=None, days=14, log=print, llm=None, push=T
             return "%s✓（本期无内容）" % k
         return "%s✓" % k
 
-    # 终检：校对/压缩/社区动态与频道补充拼装都可能重写正文，落盘前再验一次四段骨架。
+    # 终检：校对/压缩/社区动态与频道补充拼装都可能重写正文，落盘前再验一次五段骨架。
     if not _looks_like_research_body(digest):
-        raise RuntimeError("投研清洗后正文闸门：四段骨架缺失/混入元说明，拒绝落盘/推送"
-                           "（不让废稿覆盖档案，也不拿社区尾巴凑成一篇）")
+        raise RuntimeError("投研清洗后正文闸门：五段骨架（项目介绍+四段正文）缺失/混入元说明，"
+                           "拒绝落盘/推送（不让废稿覆盖档案，也不拿社区尾巴凑成一篇）")
 
     with open(path, "w", encoding="utf-8") as f:
         f.write("# %s\n\n> 生成于 %s ｜ 数据源：%s\n> 抓取状态：%s\n\n%s\n" % (
@@ -4927,7 +5016,8 @@ def run_research(cfg, sn_arg, targets=None, days=14, log=print, llm=None, push=T
     try:
         _arc = A.attach_research(cfg, sn, today, title, digest, sources=ok_srcs,
                                  meta={"name": meta.get("name"), "desc": meta.get("desc"),
-                                       "url": meta.get("url"), "github": meta.get("github")},
+                                       "url": meta.get("url"), "github": meta.get("github"),
+                                       "biz_changed_from": meta.get("biz_changed_from") or ""},
                                  file_name=fname, log=log,
                                  income_snap=(_LAST_INC_SNAP or None))
         log("⑤ 档案增量更新完成：SN%d 现有投研 %d 份、群聊 %d 条 —— 下次投研会先读它"

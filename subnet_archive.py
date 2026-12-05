@@ -903,6 +903,7 @@ def attach_research(cfg, sn, date_str, title, digest, sources=None, meta=None,
         # 这时必须覆盖 —— 否则档案永远留着旧名，下次投研又从旧名起步
         # （SN127 实测：报告已写 Zils，档案里仍是 Astrid）。
         _renamed = bool((meta.get("name_changed_from") or "").strip())
+        _biz_changed = bool((meta.get("biz_changed_from") or "").strip())
         if _nm and (_renamed or (arc.get("name") or "").strip()
                     in ("", "未知", "（知识库未收录）", "（未收录）")):
             if _renamed and (arc.get("name") or "").strip() != _nm:
@@ -912,10 +913,12 @@ def attach_research(cfg, sn, date_str, title, digest, sources=None, meta=None,
                     arc["aliases"] = sorted(set((arc.get("aliases") or []) + [old]))
             arc["name"] = _nm
         for k, src in (("biz", "desc"), ("url", "url"), ("github", "github")):
-            # 改名时官网/仓库连带失效，必须同步覆盖，否则下次抓取打到旧站
-            if meta.get(k) and (_renamed or not arc.get(src)):
-                if _renamed and (arc.get(src) or "") != meta[k]:
-                    log("   档案 %s 同步为链上值：%s" % (src, meta[k]))
+            # 改名时官网/仓库连带失效，必须同步覆盖，否则下次抓取打到旧站；
+            # 业务人工复核过则覆盖 biz，下期投研的项目介绍沿用新描述。
+            if meta.get(k) and (_renamed or (_biz_changed and k == "biz") or not arc.get(src)):
+                if (arc.get(src) or "") != meta[k] and (_renamed or (_biz_changed and k == "biz")):
+                    log("   档案 %s 同步为%s：%s" % (
+                        src, "人工复核值" if (_biz_changed and k == "biz") else "链上值", meta[k]))
                 arc[src] = meta[k]
 
     # 从正文里抽：标题句、时间线首条、验证状态统计。

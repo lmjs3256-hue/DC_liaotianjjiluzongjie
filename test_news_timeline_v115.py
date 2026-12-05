@@ -99,7 +99,7 @@ check("图例降级正常(无⚪/****)", "⚪" not in legend_tg and "****" not i
 check("图例保留加粗说明", "红色加粗" in legend_tg and "*红色加粗*" in legend_tg, legend_tg)
 
 print("== 6) 五段旧模板兼容：不会再出现独立资讯段标题 ==")
-check("prompt 已改四段", "只有这四段" in S.RESEARCH_SYSTEM_PROMPT)
+check("prompt 已改四段", "你只写下面四段" in S.RESEARCH_SYSTEM_PROMPT)
 check("prompt 无独立资讯段定义", "**📰 最新资讯**（外部世界" not in S.RESEARCH_SYSTEM_PROMPT)
 
 print("\n" + ("全部通过 ✅" if not FAIL else "失败项: %s" % FAIL))

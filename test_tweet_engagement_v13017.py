@@ -158,7 +158,9 @@ check("未抓到评论标注", "评论内容未能核实（共 N 条）" in sp)
 # ------------------------------------------------ 7) 规则文档 v1.27
 print("== 7) 规则文档 ==")
 rule = open(r"E:\子网投研档案\DTAO日报项目-规则文档.md", encoding="utf-8").read()
-check("文档版本 >= v1.27", any("- **版本**：v1.%d" % n in rule for n in range(27, 40)))
+_vlines = [l for l in rule.splitlines() if l.startswith("- **版本**：v1.")]
+check("文档版本 >= v1.27",
+      any(int(l.split("v1.")[-1].strip()) >= 27 for l in _vlines))
 check("四要素规则", "推文四要素（v1.27 硬性" in rule)
 check("热度字段写入规则", "views/replies/likes/retweets/quotes/bookmarks" in rule)
 

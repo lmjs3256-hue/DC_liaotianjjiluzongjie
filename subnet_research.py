@@ -233,12 +233,16 @@ def _project_intro_block(meta, feedback="", llm=None, text_block="", log=print):
             changed_from = old
     if not desc:
         desc = "业务描述未获取"
-    if desc.startswith("SN") or "是 Bittensor" in desc:
+    # 整份报告都在讲 Bittensor 子网，介绍里不再重复「是 Bittensor 子网」这类套话。
+    # 知识库/复核结果偶尔自带这句，也一并清掉，避免同一句在报告里出现两次。
+    desc = re.sub(r"(?:是|为)\s*Bittensor\s*(?:的)?\s*(?:一个)?\s*子网[，,]?\s*",
+                  "", desc, flags=re.I).strip(" ，,")
+    if not desc:
+        desc = "业务描述未获取"
+    if desc.startswith("SN"):
         line = desc
-    elif desc.startswith(("业务描述", "未获取")):
-        line = "SN%d %s 是 Bittensor 子网，%s。" % (sn, name, desc)
     else:
-        line = "SN%d %s 是 Bittensor 子网，主打%s。" % (sn, name, desc)
+        line = "SN%d %s：%s。" % (sn, name, desc)
     return "**🎯 项目介绍**\n" + line, changed_from
 
 

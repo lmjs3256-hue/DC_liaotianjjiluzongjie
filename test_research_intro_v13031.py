@@ -58,8 +58,14 @@ calls = []
 intro, changed = SR._project_intro_block(
     META, feedback="", llm=lambda *a, **k: calls.append(k) or "不该被调用")
 check("默认介绍含板块名", "🎯 项目介绍" in intro)
-check("默认介绍通俗", "SN117 everyframe.studio 是 Bittensor 子网，主打逐帧视频精加工。" in intro, intro)
+check("默认介绍通俗", "SN117 everyframe.studio：逐帧视频精加工。" in intro, intro)
+check("不写Bittensor套话", "Bittensor" not in intro, intro)
 check("默认不调模型", not calls, str(calls))
+
+# 2b) 知识库/复核结果自带「是 Bittensor 子网」也要清掉，不重复占字数
+intro, _ = SR._project_intro_block(
+    {"sn": 130, "name": "demo", "desc": "是 Bittensor 的一个子网，做链上数据索引"})
+check("清理自带套话", "Bittensor" not in intro and "做链上数据索引" in intro, intro)
 check("默认无复核标记", not changed)
 
 # 3) 有业务反馈：定向复核，用复核结果，不沿用旧描述

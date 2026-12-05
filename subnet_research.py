@@ -193,43 +193,107 @@ def _business_in_feedback(feedback):
 
 
 _BUSINESS_RECHECK_PROMPT = (
-    "你是投研资料校对员。用户反馈指出某子网的业务/定位可能变了，"
-    "请结合【本次抓取素材】重新判断它现在做什么。\n"
-    "只输出一句中文，不超过 80 字，通俗说明这个子网现在的主营业务；"
+    "你是投研资料校对员。请结合【本次抓取素材】写一句中文项目介绍，"
+    "说清这个子网现在具体做什么（用户反馈如有，优先按反馈核实）。\n"
+    "只输出一句中文，不超过 80 字；"
+    "必须具体——写清提供什么产品/服务、面向谁、靠什么运转，"
+    "**禁止「去中心化创作者经济」「开放平台」「AI 生态」这类笼统口号**；"
+    "素材里的英文表述要译成中文，不许照抄英文；"
     "不要写来源、不要写推理过程、不要写「可能/或将」；"
-    "证据不足就只写「业务描述待复核」。"
+    "别照抄【知识库旧描述】，也不要因为它笼统就说「待复核」——"
+    "**要自己从素材里提炼**；只有素材里完全找不到任何业务线索时才写「业务描述待复核」。"
+    "不要重复写项目名（模板已有），也不要写「是 Bittensor 子网」「依托 Bittensor N 号子网」"
+    "这类套话，整份报告都在讲子网。"
 )
+
+
+# 介绍质量自检：纯英文 / 极短 / 笼统口号 → 用本次素材重写一次中文。
+# 「逐帧视频精加工」这类短而具体的描述不动，避免为固定信息反复烧 token。
+_GENERIC_INTRO_WORDS = (
+    "经济", "生态", "基础设施", "解决方案", "创新", "未来", "世界",
+    "开放平台", "平台", "网络", "社区驱动",
+)
+_NO_RECHECK_INTRO = ("待复核",)
+
+
+def _intro_needs_recheck(desc):
+    """判断旧业务描述是否差到必须重写（英文/极短/笼统口号/占位未获取）。"""
+    s = (desc or "").strip()
+    if not s or s.startswith(_NO_RECHECK_INTRO):
+        return False
+    if s.startswith(("业务描述", "未获取", "未知", "未收录")):
+        return True      # 占位描述：有素材就该试着补具体业务，不能永远「未获取」
+    cn = len(re.findall(r"[\u4e00-\u9fff]", s))
+    en = len(re.findall(r"[A-Za-z]", s))
+    if cn == 0 and en >= 4:          # 纯英文，直接照抄会变成 SN132 那种英文介绍
+        return True
+    if cn < 6:                       # 极短，基本没说清做什么
+        return True
+    if cn <= 14 and any(w in s for w in _GENERIC_INTRO_WORDS):
+        return True                  # 「去中心化创作者经济」这类口号，短且空
+    return False
 
 
 def _project_intro_block(meta, feedback="", llm=None, text_block="", log=print):
     """生成报告开头的「🎯 项目介绍」板块；返回 (板块文本, 旧描述若被复核改写)。
 
-    默认**不调模型**：知识库/档案里的中文描述已经够用，固定信息没必要烧 token。
-    只有人工反馈明确提到业务变更时，才用本次已抓素材做一次定向复核；
-    复核失败就写「待复核」，绝不拿旧描述冒充已核实。
+    默认**不调模型**：知识库/档案里的中文描述够用就不烧 token。
+    两种情况才用本次已抓素材做一次定向复核：① 人工反馈说业务变了；
+    ② 旧描述是英文/极短/笼统口号（SN132 英文、SN93「去中心化创作者经济」）。
+    复核失败就写「待复核」，绝不拿英文或口号冒充已核实。
     """
     sn = int(meta.get("sn") or 0)
     name = (meta.get("name") or "").strip() or "未收录"
     old = (meta.get("desc") or "").strip().rstrip("。. ")
     desc = old
     changed_from = ""
-    if _business_in_feedback(feedback):
-        log("人工业务反馈：重新复核 SN%d 当前业务（不直接沿用旧描述）" % sn)
+    by_feedback = _business_in_feedback(feedback)
+    poor_intro = _intro_needs_recheck(desc)
+    # 旧描述是英文/口号/占位：没有素材就如实写「未获取」，不照抄英文；
+    # 有素材才复核。占位描述本身保持不变（SN130）。
+    if poor_intro and not by_feedback and not (text_block or "").strip() \
+            and not desc.startswith(("业务描述", "未获取", "未知", "未收录", "待复核")):
+        log("项目介绍质量自检：SN%d 旧描述非中文且本次无素材，写未获取（不照抄英文）" % sn)
+        desc = "业务描述未获取"
+        changed_from = old
+    need_recheck = by_feedback or (poor_intro and bool((text_block or "").strip()))
+    if need_recheck:
+        if by_feedback:
+            log("人工业务反馈：重新复核 SN%d 当前业务（不直接沿用旧描述）" % sn)
+        else:
+            log("项目介绍质量自检：SN%d 旧描述为英文/笼统口号，用本次素材重写中文介绍" % sn)
+        # 业务介绍通常写在素材前部（官网/项目描述），只取尾部会被链上数字淹没。
+        _src = text_block or ""
+        _excerpt = (_src[:4000] + ("\n…（中段节选）…\n" + _src[-2000:] if len(_src) > 6000 else ""))
         payload = (
-            "【子网】SN%d %s\n【知识库旧描述】%s\n【用户反馈】%s\n"
+            "【子网】SN%d %s\n【知识库旧描述（不可照抄）】%s\n【用户反馈】%s\n"
             "【本次抓取素材（节选）】\n%s"
-            % (sn, name, old or "未收录", feedback, (text_block or "")[-6000:]))
+            % (sn, name, old or "未收录",
+               feedback or "无（本次为介绍质量自检：旧描述不可用，"
+                           "请仅根据素材原创一句具体中文介绍，不要输出「业务描述待复核」）",
+               _excerpt))
         try:
-            raw = (llm(payload, system_prompt=_BUSINESS_RECHECK_PROMPT) if llm else "") or ""
+            if llm:
+                try:
+                    raw = llm(payload, system_prompt=_BUSINESS_RECHECK_PROMPT) or ""
+                except TypeError as _te:
+                    # 兼容只收位置参数的调用方（旧版包装 def llm(body, sp=None)）
+                    if "system_prompt" not in str(_te):
+                        raise
+                    raw = llm(payload, _BUSINESS_RECHECK_PROMPT) or ""
+            else:
+                raw = ""
             line = re.sub(r"\s+", " ", raw).strip().strip('"“”').split("\n")[0].strip().rstrip("。. ")
             if (not line or len(line) > 100 or "业务描述待复核" in line
+                    or len(re.findall(r"[\u4e00-\u9fff]", line)) < 6
                     or any(p in line.lower() for p in _RESEARCH_META_PATTERNS)):
                 raise RuntimeError("复核输出不可用：%s" % line[:40])
             desc = line
             changed_from = old
         except Exception as e:
             log("业务复核失败（%s），项目介绍写待复核" % e)
-            desc = "业务描述待复核（用户反馈：%s）" % (feedback or "")[:60].rstrip("。. ")
+            desc = ("业务描述待复核（用户反馈：%s）" % feedback if by_feedback
+                    else "业务描述待复核（旧描述非中文或过于笼统）")[:60].rstrip("。. ")
             changed_from = old
     if not desc:
         desc = "业务描述未获取"
@@ -237,12 +301,21 @@ def _project_intro_block(meta, feedback="", llm=None, text_block="", log=print):
     # 知识库/复核结果偶尔自带这句，也一并清掉，避免同一句在报告里出现两次。
     desc = re.sub(r"(?:是|为)\s*Bittensor\s*(?:的)?\s*(?:一个)?\s*子网[，,]?\s*",
                   "", desc, flags=re.I).strip(" ，,")
+    # 复核模型常在句尾补「依托 Bittensor 93 号子网运转」、句首重复项目名，
+    # 模板已经写了 SNxx name，这些都属于重复输出，直接清掉。
+    desc = re.sub(r"[，,]?\s*(?:依托|基于|作为)\s*Bittensor[^。]{0,40}$", "", desc).strip(" ，,")
+    if name and desc.lower().startswith(name.lower()):
+        desc = desc[len(name):].lstrip("，,：: 为是").strip()
     if not desc:
         desc = "业务描述未获取"
     if desc.startswith("SN"):
         line = desc
     else:
         line = "SN%d %s：%s。" % (sn, name, desc)
+    # 复核成功才写回 meta，让 attach_research 同步档案 biz，下期沿用中文新描述；
+    # 失败时的「待复核」不写回，避免把旧档覆盖成待复核状态。
+    if changed_from and not desc.startswith(("业务描述待复核", "业务描述未获取")):
+        meta["desc"] = desc
     return "**🎯 项目介绍**\n" + line, changed_from
 
 
@@ -259,8 +332,20 @@ def apply_chain_name(meta, chain, feedback=None, log=print):
         if chain and chain.get("name"):
             meta["name"] = chain["name"]
             log("   名称：知识库无记录，采用链上名「%s」" % chain["name"])
+            # 知识库完全没收录时也要带上链上描述/官网/仓库（SN132 反例：
+            # 只补名字不补 desc，项目介绍直接变成「未获取」，英文复核也无从触发）。
+            for k in ("desc", "url", "github"):
+                if chain.get(k) and not meta.get(k):
+                    meta[k] = chain[k]
+                    log("   %s：知识库无记录，采用链上值" % k)
         return meta
 
+    # 字段级补齐：知识库完全没收录的子网，名字可能已从档案补上（run_research 4752 行），
+    # 但 desc/url/github 仍是空的。不补齐就不会触发项目介绍复核，永远「未获取」。
+    for k in ("desc", "url", "github"):
+        if (chain or {}).get(k) and not meta.get(k):
+            meta[k] = chain[k]
+            log("   %s：按链上身份补齐" % k)
     names_chain = (chain or {}).get("name") or ""
     if names_chain and A.ascii_name(names_chain).lower() != A.ascii_name(meta["name"]).lower():
         meta["name_changed_from"] = meta["name"]
@@ -3934,9 +4019,28 @@ _SN_CHANNEL_SUMMARY_PROMPT = (
     "- 线索里 `<人名>` 只是显示名标记，不是让你把尖括号抄进结果。\n"
     "- 小结只用上面提炼出的内容归纳，不臆测、不给投资建议、不推断发言人的真实身份"
     "（频道昵称不等于公司/项目方）。\n"
-    "- 每人最多 3 条、每条不超过 40 字；发言很少就少写，一条有效内容都没有就只输出「无」。\n"
+    "- **频道管理消息不算有效内容**：提醒读置顶帖、禁止刷屏/问候/计数游戏、删帖禁言警告、"
+    "纯打招呼欢迎——这些是维持秩序，不是子网业务讨论，**一条都不要写进要点**。\n"
+    "- 同一人同一主题（如都是让人读置顶帖）**合并成一条**，不许拆成两三条凑数。\n"
+    "- 每人最多 3 条、每条不超过 40 字；有效内容一条都没有就只输出「无」。\n"
     "- 不要输出标题、解释、总数统计。\n"
 )
+
+
+# 代码层兜底：模型偶尔仍把频道管理提醒写进要点，这里直接剔除。
+# 只有「命中噪音词且没有任何业务实质词」才丢，避免误杀「置顶帖里公布新版本」这类。
+_CHANNEL_NOISE_PAT = re.compile(
+    r"置顶|pinned\s*post|read\s*the\s*pin|刷屏|spam|greeting|问候|"
+    r"counting\s*game|删帖|禁言|deleted|read\s*the\s*rules|欢迎|welcome\s*to", re.I)
+_CHANNEL_SUBSTANCE_PAT = re.compile(
+    r"\d|[τⴵ]|alpha|tao|emission|价格|收入|回购|上线|发布|模型|产品|版本|"
+    r"提交|commit|地址|合约|提案|投票|质押|算力|api|网络|验证|矿工", re.I)
+
+
+def _channel_line_is_noise(s):
+    """判断一条频道提炼结果是否只是管理提醒/闲聊（无业务实质）。"""
+    return bool(_CHANNEL_NOISE_PAT.search(s or "")) and not bool(
+        _CHANNEL_SUBSTANCE_PAT.search(s or ""))
 
 
 def _sn_event_anchors(events, cfg=None, sn=None, max_terms=40):
@@ -4183,7 +4287,8 @@ def _people_summary_block(payload, cfg, sn, meta, llm, log=print, max_chars=180,
         for alias, canon in key_alias.items():
             ln = re.sub(r"@" + re.escape(alias) + r"\b", "@" + canon, ln, flags=re.I)
         # 兜底：清掉行内残留的 emoji / 希腊字母装饰（τ、🌊、✠ 等），保留 ASCII handle
-        ln = re.sub(r"[\u0370-\u03ff\u2190-\u2bff\U0001f000-\U0001faff\ufe0f\u200d]", "", ln)
+        # ⚠️ \u03c4 是 TAO 符号 τ，不能当希腊字母/emoji 清掉（实测把「0.2 τ」洗成「0.2」）
+        ln = re.sub(r"[\u0370-\u03c3\u03c5-\u03ff\u2190-\u2bff\U0001f000-\U0001faff\ufe0f\u200d]", "", ln)
         ln = re.sub(r"\s+", " ", ln).strip()
         # 行首重建：人名(来源) + 动作。人名再清洗一次；来源缺失/非简写时按平台补 (X)/(dc)/(tg)
         m = re.match(r"^(.+?)\s+(转推|回复|表示)\b", ln)
@@ -4372,8 +4477,11 @@ def _sn_channel_report_section(cfg, sn, day_str, meta, log=print, max_lines=12, 
             log("   ⚠️ 频道讨论中文提炼第 %d 轮失败（%s）%s"
                 % (attempt + 1, str(e)[:100], "，再重试一次" if attempt == 0 else "，回退中文兜底"))
             out = ""
-    if not out or out.strip() in ("无", "无。"):
-        return _fallback()
+    if not out:
+        return _fallback()          # 上游确实失败 → 保留原文并如实标「未翻译」
+    if out.strip() in ("无", "无。"):
+        # 模型明确判断「无有效内容」时整节不写；不能走兜底把频道管理原文列出来。
+        return ""
 
     # ---- 清洗提炼输出：去尖括号/链接/emoji，来源统一 (dc)，分离要点与小结 ----
     kept, summary = [], ""
@@ -4382,7 +4490,8 @@ def _sn_channel_report_section(cfg, sn, day_str, meta, log=print, max_lines=12, 
         ln = re.sub(r"https?://\S+", "", ln).strip()
         ln = re.sub(r"</[^>]+>", "", ln)
         ln = re.sub(r"[<>]", "", ln).strip()
-        ln = re.sub(r"[\u0370-\u03ff\u2190-\u2bff\U0001f000-\U0001faff\ufe0f\u200d]", "", ln)
+        # ⚠️ \u03c4 是 TAO 符号 τ，不能当希腊字母/emoji 清掉（实测把「0.2 τ」洗成「0.2」）
+        ln = re.sub(r"[\u0370-\u03c3\u03c5-\u03ff\u2190-\u2bff\U0001f000-\U0001faff\ufe0f\u200d]", "", ln)
         ln = re.sub(r"\s+", " ", ln).strip()
         if not ln:
             continue
@@ -4394,9 +4503,12 @@ def _sn_channel_report_section(cfg, sn, day_str, meta, log=print, max_lines=12, 
         if m:
             nm = CD._clean(CD._display_author(m.group(1).strip(), cfg), 40)
             ln = "%s(dc) %s%s" % (nm, m.group(2), m.group(3).strip())
+        if _channel_line_is_noise(ln):
+            continue          # 纯置顶帖/禁刷屏提醒，不是业务讨论，不留进报告
         kept.append(ln)
-    if not kept and not summary:
-        return _fallback()
+    if not kept:
+        # 全是频道管理/闲聊：整节不写，小结只是对噪音的归纳，也不留。
+        return ""
     # 中文校验（v1.30.4）：小模型偶尔无视「必须翻译成中文」直接回英文原文。
     # 若要点里几乎没中文字符，视为提炼失败走兜底，绝不让英文堆砌进报告。
     # 先剔除「表示/转推/回复/小结/未验证」等模板词，只数真正的中文要点内容，
@@ -4653,6 +4765,7 @@ def run_research(cfg, sn_arg, targets=None, days=14, log=print, llm=None, push=T
     # 业务偶尔会变，用户反馈复核后写回档案，下期不该再退回旧描述。
     _arc_biz = ((prev_arc or {}).get("biz") or "").strip()
     if (_arc_biz and re.search(r"[\u4e00-\u9fff]", _arc_biz)
+            and not _arc_biz.startswith(("业务描述", "未获取", "未知", "待复核", "待补充"))
             and _arc_biz != (meta.get("desc") or "").strip()):
         log("   业务描述按子网档案复核值更新：「%s」→「%s」"
             % ((meta.get("desc") or "未收录")[:40], _arc_biz[:40]))
@@ -4800,8 +4913,10 @@ def run_research(cfg, sn_arg, targets=None, days=14, log=print, llm=None, push=T
            ("；含 %d 份历史投研做对比" % _nhist) if _nhist else ""))
     import pipeline
     if llm is None:
-        def llm(body, sp=None):
-            return pipeline.call_deepseek(cfg, body, system_prompt=sp)
+        def llm(body, sp=None, system_prompt=None):
+            # 定向复核（项目介绍/业务变更）走 system_prompt= 关键字，
+            # 正文链路仍用位置参数 sp；两种调用都要能接住。
+            return pipeline.call_deepseek(cfg, body, system_prompt=system_prompt or sp)
 
     max_chars = int(cfg.get("research_max_chars", 3000) or 3000)
     digest = llm(text_block, research_prompt(days, max_chars=max_chars))

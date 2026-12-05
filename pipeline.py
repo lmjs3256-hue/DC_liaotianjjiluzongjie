@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.33"
+__version__ = "1.30.35"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -2125,8 +2125,50 @@ def _normalize_daily_headings(text):
 _REPORT_META_LINE = re.compile(
     r"^\s*[【\[]?\s*(?:压缩后稿件|压缩后的完整稿件|压缩后的完整日报|压缩后的完整周报|"
     r"修正后的完整日报|修正后的完整周报|校对后的完整日报|校对后的完整周报|"
-    r"完整日报正文|完整周报正文|校对稿|压缩稿|修正稿)[】\]]?\s*[：:]?\s*$",
+    r"完整日报正文|完整周报正文|校对稿|压缩稿|修正稿)"
+    # 模型常在标签里带上字数统计，如「【压缩后稿件，1265字】」——
+    # 旧正则只认纯标签，这类变体漏网被推到群里（12-06 实测）。
+    r"(?:[，,：:]\s*\d+\s*字?)?[】\]]?\s*[：:]?\s*$",
     re.I)
+
+
+def _person_opinion_item(line):
+    """人物观点条目的典型开头：「- **SN53 engy**：…」「- @someone …」。
+
+    必读重点条目以 emoji/状态标记起头（⚠️/📌/✅），据此可区分压缩轮
+    把「👥 重要人物观点」标题删掉后混入上一节的孤儿条目。
+    """
+    s = (line or "").strip()
+    if not s.startswith(("-", "•")):
+        return False
+    body = s.lstrip("-• ").strip()
+    return bool(re.match(r"^(?:\*\*)?(?:@|SN\s*\d+)", body, re.I))
+
+
+def _find_orphan_person_start(lines, present):
+    """找被压缩轮删掉标题后、挂在上一节里的人物观点条目起点。
+
+    这些条目通常与上一节之间留一个空行（12-06 日报实测）。找不到返回 None。
+    """
+    idxs = sorted(present.values())
+    for k, start in enumerate(idxs):
+        end = idxs[k + 1] if k + 1 < len(idxs) else len(lines)
+        i = start + 1
+        while i < end:
+            if not lines[i].strip():
+                j = i + 1
+                while j < end and not lines[j].strip():
+                    j += 1
+                cnt, k2 = 0, j
+                while k2 < end and _person_opinion_item(lines[k2]):
+                    cnt += 1
+                    k2 += 1
+                if cnt >= 2:
+                    return j
+                i = j
+            else:
+                i += 1
+    return None
 
 
 def finalize_daily_digest(text, log=None):
@@ -2161,8 +2203,21 @@ def finalize_daily_digest(text, log=None):
                 if "一句话总结" in ln:
                     anchor = i
                     break
+        # v1.30.35：压缩轮删掉「👥 重要人物观点」标题后，人物条目仍挂在必读重点下。
+        # 若照旧把标题插到「一句话总结」前，会落在条目之后 → 空标题被 ③ 再删，
+        # 条目彻底没了板块归属（12-06 日报实测）。优先插到孤儿条目起点。
+        orphan = _find_orphan_person_start(lines, present) if "👥 重要人物观点" in missing else None
         for n in missing:
             title = "**%s**" % n
+            if orphan is not None and n == "👥 重要人物观点":
+                lines.insert(orphan, "")
+                lines.insert(orphan + 1, title)
+                anchor += 2
+                present[n] = orphan + 1
+                # 后续标题插在本节之后，避免再次错位
+                anchor = max(anchor, orphan + 2)
+                log("成稿收尾：人物观点标题补回孤儿条目处（第 %d 行）" % (orphan + 1))
+                continue
             if anchor is None:
                 lines.append("")
                 lines.append(title)

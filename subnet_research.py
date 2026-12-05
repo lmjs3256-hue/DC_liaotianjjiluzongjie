@@ -219,7 +219,12 @@ _NO_RECHECK_INTRO = ("待复核",)
 def _intro_needs_recheck(desc):
     """判断旧业务描述是否差到必须重写（英文/极短/笼统口号/占位未获取）。"""
     s = (desc or "").strip()
-    if not s or s.startswith(_NO_RECHECK_INTRO):
+    if not s:
+        # 空描述不是「复核后仍不可用」，而是知识库/链上都没给——
+        # 有 GitHub README / 本次素材就该试着补具体业务（SN33 反例）。
+        # 没有素材时不调模型，由调用方写「业务描述未获取」（SN130）。
+        return True
+    if s.startswith(_NO_RECHECK_INTRO):
         return False
     if s.startswith(("业务描述", "未获取", "未知", "未收录")):
         return True      # 占位描述：有素材就该试着补具体业务，不能永远「未获取」
@@ -234,7 +239,60 @@ def _intro_needs_recheck(desc):
     return False
 
 
-def _project_intro_block(meta, feedback="", llm=None, text_block="", log=print):
+def _github_readme_intro(meta, log=print):
+    """从公开仓库 README 提取项目介绍段（英文原文），供中文复核用。
+
+    WorkBuddy 做子网投研能直接读 GitHub README，所以能说清项目做什么；
+    脚本此前只抓 releases/commits，不读 README，知识库 desc 一空就写「未获取」
+    （SN33 实测）。这里补上这条一手来源：只取介绍段、截到 1500 字，
+    交给 `_BUSINESS_RECHECK_PROMPT` 译成一句中文，不把英文原文写进报告。
+    """
+    gh = (meta.get("github") or "").strip()
+    m = re.search(r"github\.com/([^/]+)/([^/?#]+)", gh)
+    if not m:
+        return ""
+    owner, repo = m.group(1), re.sub(r"\.git$", "", m.group(2))
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", owner) \
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+", repo):
+        return ""
+    text = ""
+    for br in ("main", "master"):
+        ok, raw = fetch("https://raw.githubusercontent.com/%s/%s/%s/README.md"
+                        % (owner, repo, br), timeout=15, retries=1)
+        if ok and raw and len(raw) > 80:
+            text = raw
+            break
+    if not text:
+        return ""
+    t = re.sub(r"(?s)<!--.*?-->", " ", text)
+    t = re.sub(r"(?s)```.*?```", " ", t)              # 代码块（安装命令等）
+    t = re.sub(r"(?m)^\s*\[[^\]]*\]\([^)]*\)\s*$", " ", t)  # 目录行
+    t = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", t)       # badge / 图片
+    t = re.sub(r"<[^>]+>", " ", t)
+    seg = ""
+    for pat in (
+        r"(?is)#{1,4}\s*(?:introduction to[^\n]*|introduction|overview|about|项目介绍)"
+        r"[^\n]*\n(.*?)(?=\n#{1,4}\s|\Z)",
+        r"(?is)(?:^|\n)\s*(?:introduction to[^\n]*|overview|about)\s*\n+(.*?)(?=\n#{1,4}\s|\Z)",
+    ):
+        mm = re.search(pat, t)
+        if mm and len(mm.group(1).strip()) > 40:
+            seg = mm.group(1)
+            break
+    if not seg:
+        body = [ln.strip() for ln in t.splitlines()
+                if ln.strip() and not ln.strip().startswith(("#", "|", "---"))]
+        seg = " ".join(body)
+    seg = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", seg)
+    seg = re.sub(r"\s+", " ", seg).strip()
+    if seg:
+        log("项目介绍：取到 GitHub README 介绍段（%d 字，%s/%s）"
+            % (len(seg), owner, repo))
+    return seg[:1500]
+
+
+def _project_intro_block(meta, feedback="", llm=None, text_block="", log=print,
+                         readme_intro=None):
     """生成报告开头的「🎯 项目介绍」板块；返回 (板块文本, 旧描述若被复核改写)。
 
     默认**不调模型**：知识库/档案里的中文描述够用就不烧 token。
@@ -249,21 +307,39 @@ def _project_intro_block(meta, feedback="", llm=None, text_block="", log=print):
     changed_from = ""
     by_feedback = _business_in_feedback(feedback)
     poor_intro = _intro_needs_recheck(desc)
+    # 知识库/链上都没给业务描述时，从公开仓库 README 取一手介绍
+    # （SN33：WorkBuddy 能读 README 说清业务，脚本此前只读 releases/commits 就写未获取）。
+    if readme_intro is None:
+        readme_intro = ""
+        if not old:
+            readme_intro = _github_readme_intro(meta, log=log)
+    material = " ".join(x for x in (readme_intro, (text_block or "").strip()) if x)
     # 旧描述是英文/口号/占位：没有素材就如实写「未获取」，不照抄英文；
     # 有素材才复核。占位描述本身保持不变（SN130）。
-    if poor_intro and not by_feedback and not (text_block or "").strip() \
+    if poor_intro and not by_feedback and not material \
             and not desc.startswith(("业务描述", "未获取", "未知", "未收录", "待复核")):
         log("项目介绍质量自检：SN%d 旧描述非中文且本次无素材，写未获取（不照抄英文）" % sn)
         desc = "业务描述未获取"
         changed_from = old
-    need_recheck = by_feedback or (poor_intro and bool((text_block or "").strip()))
+    need_recheck = by_feedback or (poor_intro and bool(material))
+    # 描述为空、又没抓到 README、也没用户反馈：确实没有业务线索（SN130），
+    # 不拿链上数字去「复核」编一句，直接保持未获取。
+    if not old and not by_feedback and not readme_intro:
+        need_recheck = False
+        desc = "业务描述未获取"
     if need_recheck:
         if by_feedback:
             log("人工业务反馈：重新复核 SN%d 当前业务（不直接沿用旧描述）" % sn)
+        elif readme_intro:
+            log("项目介绍：SN%d 旧描述为空，依据 GitHub README 复核中文介绍" % sn)
         else:
             log("项目介绍质量自检：SN%d 旧描述为英文/笼统口号，用本次素材重写中文介绍" % sn)
         # 业务介绍通常写在素材前部（官网/项目描述），只取尾部会被链上数字淹没。
+        # README 是一手来源，放最前面，避免被 4000 字截断切掉。
         _src = text_block or ""
+        if readme_intro:
+            _src = ("【GitHub 仓库 README 官方介绍（一手来源，优先据此提炼）】\n%s\n\n%s"
+                    % (readme_intro, _src))
         _excerpt = (_src[:4000] + ("\n…（中段节选）…\n" + _src[-2000:] if len(_src) > 6000 else ""))
         payload = (
             "【子网】SN%d %s\n【知识库旧描述（不可照抄）】%s\n【用户反馈】%s\n"
@@ -289,7 +365,8 @@ def _project_intro_block(meta, feedback="", llm=None, text_block="", log=print):
                     or any(p in line.lower() for p in _RESEARCH_META_PATTERNS)):
                 raise RuntimeError("复核输出不可用：%s" % line[:40])
             desc = line
-            changed_from = old
+            # 旧描述为空时也要写回档案，否则下期又退回「未获取」，每次都重读 README。
+            changed_from = old or "（原为空，README/素材复核）"
         except Exception as e:
             log("业务复核失败（%s），项目介绍写待复核" % e)
             desc = ("业务描述待复核（用户反馈：%s）" % feedback if by_feedback

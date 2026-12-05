@@ -8,9 +8,21 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.33** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.35** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
+
+---
+
+## v1.30.35 — 2026-12-06
+
+**补 GitHub README 业务描述来源；修两处日报格式残留（已重推今日日报）**
+
+- **SN33 项目介绍「业务描述未获取」根因**：知识库 `desc` 为空、链上身份也没给描述，`_intro_needs_recheck('')` 旧逻辑直接 `return False` → 不触发复核；同时 `src_github()` 只读 releases/commits，不读 README。用户用 WorkBuddy 能读到 README（`afterpartyai/bittensor-conversation-genome-project` 写得很清楚），脚本就漏了。
+- **修复**：新增 `subnet_research._github_readme_intro()`，从公开 `raw.githubusercontent.com/{owner}/{repo}/{main,master}/README.md` 取介绍段（Introduction/Overview/About，剔除 badge/目录/代码块，截 1500 字），交给现有中文复核提示词译成一句具体中文；空描述现在算「需复核」，但**只有真拿到 README 或有本次素材才调模型**——SN130 那种全网无信息仍写「业务描述未获取」，不拿链上数字编。复核成功写回档案 biz，下期沿用不重读。实测 SN33 新介绍：「为个人和企业提供低成本开源数据结构化与语义标注流水线，靠矿工和验证人协作将原始数据转为可供向量数据库及人工智能应用使用的结构化数据。」回归 `test_readme_intro_v13034.py`（11/11）。
+- **日报格式残留两处（12-06 06:53 推送实测）**：① `【压缩后稿件，1265字】` 带字数后缀的元标签不匹配旧正则，被推到飞书/TG——`_REPORT_META_LINE` 放宽到 `[，,：:]\d+字?`；② 压缩轮删掉「👥 重要人物观点」标题后，`finalize_daily_digest()` 把新标题插到「一句话总结」前，落在人物条目之后成了空标题又被③删，6 条人物观点挂在必读重点下面——新增 `_person_opinion_item()`/`_find_orphan_person_start()`，标题补回孤儿条目处。回归 `test_digest_format_v13035.py`（12/12）。
+- **重推**：用修复后逻辑就地清洗 `exports/dtao_2026-12-05.digest.txt` 与 `last_digest.txt`，`repush` 双端重推今日日报成功（不重新导出、不重烧 token）。
+- 全量 `test_*.py` 全绿。规则文档升 v1.42。
 
 ---
 

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""链上治理权挑战（Conviction 所有权争夺）查询 v1.30.39
+"""链上治理权挑战（Conviction 所有权争夺）查询 v1.30.40
 
 机制（Bittensor Conviction / ownership enforcement）：
   挑战者把 alpha 锁到某个 hotkey，随时间累积 conviction；
@@ -47,6 +47,7 @@ _TAU_DAYS = _MATURITY_BLOCKS * _BLOCK_SECONDS / 86400.0   # ≈ 43.28 天
 _MIN_CONV_ALPHA = 1000.0           # 实质挑战最小 conviction（α）
 _MIN_GATE_RATIO = 0.03             # 或至少达到门槛的 3%
 _MAX_SHOW = 12                     # 报告最多列多少子网
+_MAX_COALITION = 20                # 单个子网最多列多少个联合锁仓地址（防报告过长）
 _ACCOUNT_URL = "https://taostats.io/account/%s"   # taostats 单地址详情页（官方文档口径）
 _ADDR_HEAD = 4                     # 地址只显示前 4 位
 _ADDR_TAIL = 4                     # 地址只显示后 4 位
@@ -191,7 +192,7 @@ def collect(cfg, log=None):
         # 按 hotkey 聚合（coalition：多个 coldkey 锁到同一个挑战 hotkey）
         agg = collections.defaultdict(lambda: {
             "conv": 0.0, "mass": 0.0, "perp_conv": 0.0, "perpetual": 0.0,
-            "coldkeys": set(), "locks": 0, "coldkey": "",
+            "coldkeys": set(), "locks": 0, "coldkey": "", "ck_detail": {},
         })
         for r in cand:
             a = agg[r.get("hotkey")]
@@ -203,6 +204,12 @@ def collect(cfg, log=None):
             ck = (r.get("coldkey") or "").strip()
             if ck:
                 a["coldkeys"].add(ck)
+                # 每个 coldkey 的锁仓明细（金额 + conviction + 是否永续），供报告逐行展示
+                d = a["ck_detail"].setdefault(ck, {"mass": 0.0, "conv": 0.0, "perp": 0.0})
+                d["mass"] += m
+                d["conv"] += c
+                if r.get("perpetual"):
+                    d["perp"] += c
             if r.get("perpetual"):
                 a["perp_conv"] += c
                 a["perpetual"] += m
@@ -227,6 +234,14 @@ def collect(cfg, log=None):
             reps = [r for r in cand if r.get("hotkey") == hot]
             main_cold = max(reps, key=lambda r: _num(r.get("conviction"))).get("coldkey", "") or coldkeys_sorted[0]
 
+        # 联合锁仓地址明细：按锁仓量降序，每个地址一行展示（v1.30.40）
+        ck_detail = [
+            {"coldkey": ck, "locked": d["mass"], "conv": d["conv"],
+             "perpetual": bool(d["perp"] >= d["conv"] * 0.5)}
+            for ck, d in top["ck_detail"].items()
+        ]
+        ck_detail.sort(key=lambda x: -x["locked"])
+
         ratio = top["conv"] / threshold if threshold else 0.0
         age_ok = _age_ok(reg, log)
         reg_days = None
@@ -246,6 +261,7 @@ def collect(cfg, log=None):
             "challenger_hotkey": hot,
             "challenger_coldkey": main_cold,
             "challenger_supporters": len(top["coldkeys"]),
+            "challenger_ck_detail": ck_detail,
             "owner_hotkey": owner_hot,
             "owner_coldkey": owner_cold,
             "conviction": top["conv"],
@@ -313,9 +329,21 @@ def format_report(items, now=None):
                       "🔴 已达标" if it["ratio"] >= 1 else ("🟠 逼近" if it["ratio"] >= 0.5 else "🟡 观察"),
                       it["ratio"] * 100))
         lines.append("  挑战方 hotkey：%s" % _addr_link(it["challenger_hotkey"]))
-        lines.append("  挑战方 coldkey：%s%s" %
-                     (_addr_link(it["challenger_coldkey"]),
-                      "（%d 个地址联合锁仓）" % it["challenger_supporters"] if it["challenger_supporters"] > 1 else ""))
+        # v1.30.40：联合锁仓的地址逐个列出，每个一行，掩码+可点链接（细节少的老数据回退单行）
+        detail = it.get("challenger_ck_detail") or []
+        if len(detail) > 1:
+            lines.append("  联合锁仓地址（%d 个）：" % len(detail))
+            for j, d in enumerate(detail[:_MAX_COALITION], 1):
+                lines.append("    %d. %s  锁仓 %s α / conv %s α%s" %
+                             (j, _addr_link(d["coldkey"]), _fmt(d["locked"]),
+                              _fmt(d["conv"]), "（永续）" if d.get("perpetual") else ""))
+            if len(detail) > _MAX_COALITION:
+                lines.append("    （其余 %d 个地址省略）" % (len(detail) - _MAX_COALITION))
+        else:
+            lines.append("  挑战方 coldkey：%s%s" %
+                         (_addr_link(it["challenger_coldkey"]),
+                          "（%d 个地址联合锁仓）" % it["challenger_supporters"]
+                          if it["challenger_supporters"] > 1 else ""))
         lines.append("  被挑战 owner：%s（hotkey %s）" %
                      (_addr_link(it["owner_coldkey"]), _addr_link(it["owner_hotkey"])))
         lines.append("  conviction：%s α / 门槛 %s α（eligible %s α）" %

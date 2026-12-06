@@ -373,6 +373,12 @@ HELP = (
     "   /gamma 跨网 SN120  指定源子网明细（也可 /gamma 跨网周 SN120）\n"
     "   末尾加 nopush 只生成不推送。Gamma=子网美元服务信用，1Γ≈1美元；\n"
     "   跨网是子网间买服务、非转账；钱包/子网均为链上标识，不推断身份\n"
+    "⚔️ /挑战 链上治理权挑战快照（Conviction 所有权争夺，taostats 链上数据）：\n"
+    "   /挑战            列出有实质挑战的子网：发起方 hotkey/coldkey、被挑战 owner、\n"
+    "                    conviction 进度与预计易主时间；飞书+TG双推\n"
+    "   /挑战 nopush     只生成不推送（别名 /治理挑战 /所有权）\n"
+    "   规则：子网满1年 + 单个 hotkey conviction > 18% eligible alpha → 下个 epoch 易主；\n"
+    "   已排除 owner 自身自锁；预计时间按锁仓曲线外推，仅供参考\n"
     "━━ 子网档案 / 投研 ━━\n"
     "（建档全自动：每次导出日报时自动把提到的子网存档，已建档的增量补充、\n"
     "  未建档的自动新建，无需手动操作）\n"
@@ -750,7 +756,7 @@ _KEYBOARD = {
         ["/投研 29", "/档案"],
         ["/社区今日", "/社区昨日"],
         ["/tg群今日", "/群消息"],
-        ["/gamma 列表", "/gamma 跨网"],
+        ["/gamma 列表", "/挑战"],
         ["/模型", "/watch 7"],
         ["/weekly", "/help"]
     ],
@@ -2124,6 +2130,15 @@ def handle(text, chat_id, from_id=None, msg=None):
         send_async(chat_id, "📊 收到，正在查询 Gamma 情报（%s）%s，稍等…"
                    % (_GA_ACT_LABEL.get(act, "子网明细" if act == "detail" else act),
                       "（只生成不推送）" if push_off else "（生成后推送飞书 + TG）"))
+        run_pipeline(args, chat_id, quiet=True)
+    elif cmd in ("挑战", "治理挑战", "challenge", "conviction", "所有权"):
+        # 链上治理权挑战（Conviction 所有权争夺，taostats 链上数据）。
+        # 裸命令直接查，列出有实质挑战的子网（发起/被挑战地址 + 预计易主时间）。
+        # 末尾加 nopush 只生成不推送。
+        push_off = any(x.lower() in ("nopush", "--no-push") for x in parts[1:])
+        send_async(chat_id, "⚔️ 收到，正在查询链上治理权挑战（Conviction 所有权争夺）%s，稍等…"
+                   % ("（只生成不推送）" if push_off else "（生成后推送飞书 + TG）"))
+        args = ["challenge"] + (["nopush"] if push_off else [])
         run_pipeline(args, chat_id, quiet=True)
     elif cmd in ("社区确认", "community_confirm", "确认冲突", "核实"):
         # 人工确认社区日报冲突，两种写法：

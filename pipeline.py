@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.35"
+__version__ = "1.30.36"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -5148,7 +5148,7 @@ if __name__ == "__main__":
     ap.add_argument("-V", "--version", action="version",
                     version="DTAO price-talk pipeline v%s" % __version__)
     ap.add_argument("mode", nargs="?", default="daily",
-                    choices=["daily", "weekly", "repush", "resummarize", "chat", "archive", "research", "wallet", "community", "community_confirm", "community_reconfirm", "tg_group", "gamma"],
+                    choices=["daily", "weekly", "repush", "resummarize", "chat", "archive", "research", "wallet", "community", "community_confirm", "community_reconfirm", "tg_group", "gamma", "challenge"],
                     help="daily=导出并推送（可跟日期，省略则前一天）；weekly=周报；"
                          "repush=仅补推已生成的日报（不重导/不重算）；"
                          "resummarize=按反馈重总结（日期 反馈内容 [tg|feishu]）；"
@@ -5160,7 +5160,8 @@ if __name__ == "__main__":
                          "取所选日00:00到当前，命令触发不定时；会话失效可用本地凭据自动续期）；"
                          "community_confirm=确认社区日报冲突（日期 SN编号 结论 [confirmed|refuted]）；"
                          "community_reconfirm=按人工确认重推确认版（[日期] [nopush]）；"
-                         "gamma=Gamma 情报汇总（[list|snapshot|week|month|detail|cross|crossweek|crossmonth] [SN] [nopush]，默认 list；cross*=机制2跨子网支付）")
+                         "gamma=Gamma 情报汇总（[list|snapshot|week|month|detail|cross|crossweek|crossmonth] [SN] [nopush]，默认 list；cross*=机制2跨子网支付）；"
+                         "challenge=链上治理权挑战快照（Conviction 所有权争夺：[nopush]）")
     ap.add_argument("extra", nargs="*",
                     help="daily: 一个或多个日期 YYYY-MM-DD；repush: 日期 [tg|feishu]（省略则双推）；"
                          "resummarize: 日期 反馈内容 [tg|feishu]；chat: [日期] [天数] [tg|feishu]；"
@@ -5334,6 +5335,15 @@ if __name__ == "__main__":
             log("Gamma 情报完成：%s（%s）" % (action, "成功" if res.get("ok") else res.get("error")))
             if not res.get("ok"):
                 log("Gamma 查询失败明细：%s" % res.get("error"))
+        elif args.mode == "challenge":
+            # 链上治理权挑战（Conviction 所有权争夺）。
+            # 用法：challenge [nopush]；nopush 只生成不推送。
+            import challenge_intel as CI
+            cfg = load_config()
+            push = not any(x.lower() in ("nopush", "--no-push") for x in args.extra)
+            res = CI.run_challenge(cfg, push=push, log=log)
+            if not res.get("ok"):
+                log("治理权挑战查询失败明细：%s" % res.get("error"))
         elif args.mode == "community_confirm":
             # 人工确认社区日报的某条冲突：写入对应子网档案 community_digests[].confirm
             # 用法：community_confirm 日期 SN编号 结论 [confirmed|refuted]

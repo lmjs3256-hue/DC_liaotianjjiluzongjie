@@ -1,0 +1,333 @@
+# -*- coding: utf-8 -*-
+"""链上治理权挑战（Conviction 所有权争夺）查询 v1.30.36
+
+机制（Bittensor Conviction / ownership enforcement）：
+  挑战者把 alpha 锁到某个 hotkey，随时间累积 conviction；
+  当子网注册满 1 年（2,629,800 区块），且**单个 hotkey** 的聚合 conviction
+  严格超过 eligible alpha（SubnetAlphaOut − SubnetProtocolAlpha − AlphaBurned）
+  的 18% 时，该 hotkey 在下一个 epoch 直接成为 SubnetOwnerHotkey。
+  支持者把锁投到挑战者的 hotkey，conviction 计入该 hotkey 的聚合值（coalition）。
+
+数据源：taostats API（复用 gamma_intel._api_get / _api_all，走项目代理与 key）
+  /v1/subnets/conviction   当前锁仓快照（hotkey/coldkey/conviction/amount_locked/is_owner_hotkey/perpetual）
+  /v1/subnets/owners       当前 owner coldkey、previous_owner
+  /v1/subnets/pools        alpha_out / subnet_protocol_alpha（门槛分母）
+  /v1/subnets/metrics      owner_hotkey / registration_timestamp（满 1 年判定）
+
+"实质挑战"筛选：
+  1) 排除 is_owner_hotkey 的锁（owner 自己锁在自己 hotkey 上）
+  2) 排除 coldkey == 当前 owner coldkey 的锁（owner 换 hotkey 自锁，如 SN126，不是真挑战）
+  3) 按 hotkey 聚合 conviction，取最高者；要求 ≥ 1000 α 且 ≥ 门槛的 3%（避免噪音）
+
+预计达成时间（perpetual 锁为主时）：
+  conviction 指数趋近 locked mass：c(t) = m − (m − c₀)·e^(−t/τ)
+  τ = MaturityRate ≈ 311,622 区块 ≈ 43.3 天（12 秒/块）
+  求 c(t) = 门槛得 t = τ·ln((m − c₀)/(m − 门槛))；m ≤ 门槛则无法达标（除非追加锁仓）。
+  这是启发式估算：假设锁仓量与 alpha 记账不变，且所有锁同步成熟。
+"""
+import collections
+import datetime
+import math
+import re
+
+import pipeline as P
+import gamma_intel as G
+
+_TZ8 = datetime.timezone(datetime.timedelta(hours=8))
+_GATE = 0.18                       # 所有权转移门槛：18% eligible alpha
+_ONE_YEAR_BLOCKS = 2629800         # 子网满 1 年（注册起算）
+_MATURITY_BLOCKS = 311622          # MaturityRate（docs 记载的主网值，~43 天）
+_BLOCK_SECONDS = 12                # Bittensor 出块间隔
+_TAU_DAYS = _MATURITY_BLOCKS * _BLOCK_SECONDS / 86400.0   # ≈ 43.28 天
+_MIN_CONV_ALPHA = 1000.0           # 实质挑战最小 conviction（α）
+_MIN_GATE_RATIO = 0.03             # 或至少达到门槛的 3%
+_MAX_SHOW = 12                     # 报告最多列多少子网
+
+
+def _num(v):
+    try:
+        return float(v or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _alpha(v):
+    """taostats 的 conviction / amount_locked / alpha_out 都是 base units（1e-9），转 α。"""
+    return _num(v) / 1e9
+
+
+def _short(s, n=10):
+    s = (s or "").strip()
+    return (s[:n] + "…") if len(s) > n else (s or "（空）")
+
+
+def _age_ok(registration_timestamp, log=None):
+    """子网注册是否已满 1 年。"""
+    if not registration_timestamp:
+        return None
+    try:
+        s = registration_timestamp.replace("Z", "+00:00")
+        t = datetime.datetime.fromisoformat(s)
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=datetime.timezone.utc)
+        age = (datetime.datetime.now(datetime.timezone.utc) - t).total_seconds()
+        return age >= _ONE_YEAR_BLOCKS * _BLOCK_SECONDS
+    except Exception as e:
+        if log:
+            log("注册时间解析失败：%s（%s）" % (registration_timestamp, e))
+        return None
+
+
+def _rows(cfg, path, params=None, log=None):
+    try:
+        return G._api_all(cfg, path, params or {})[0]
+    except Exception as e:
+        if log:
+            log("taostats %s 取数失败：%s" % (path, e))
+        return []
+
+
+def collect(cfg, log=None):
+    """拉取并聚合链上数据，返回「有实质挑战」的子网列表（按达成比例降序）。"""
+    P._CFG = cfg
+    locks = _rows(cfg, "/v1/subnets/conviction", {"order_by": "conviction", "order_dir": "desc"}, log)
+    owners = _rows(cfg, "/v1/subnets/owners", {}, log)
+    pools = _rows(cfg, "/v1/subnets/pools", {}, log)
+    metrics = _rows(cfg, "/v1/subnets/metrics", {}, log)
+    if not locks:
+        raise RuntimeError("taostats conviction 无数据（检查 taostats_api_key / 网络代理）")
+
+    owner_by_nid = {r.get("netuid"): r for r in owners}
+    pool_by_nid = {r.get("netuid"): r for r in pools}
+    met_by_nid = {r.get("netuid"): r for r in metrics}
+
+    by_nid = collections.defaultdict(list)
+    for r in locks:
+        by_nid[r.get("netuid")].append(r)
+
+    out = []
+    for nid, rs in by_nid.items():
+        if not nid:                       # netuid 0 = root，不是子网
+            continue
+        owner = owner_by_nid.get(nid) or {}
+        met = met_by_nid.get(nid) or {}
+        pool = pool_by_nid.get(nid) or {}
+        owner_cold = (owner.get("owner") or "").strip()
+        owner_hot = (met.get("owner_hotkey") or "").strip()
+        reg = met.get("registration_timestamp") or ""
+
+        # owner 冷钱包兜底：owners 端点可能没有该子网（如 SN74），
+        # 从 conviction 快照里 is_owner_coldkey 的行反推。
+        if not owner_cold:
+            # 优先 is_owner_coldkey 行；否则用 is_owner_hotkey 行的 coldkey
+            # （SN74：owners 端点无记录，owner hotkey 自锁行的 coldkey 才是 owner 冷钱包）
+            for flag in ("is_owner_coldkey", "is_owner_hotkey"):
+                for r in rs:
+                    if r.get(flag) and (r.get("coldkey") or "").strip():
+                        owner_cold = r["coldkey"].strip()
+                        break
+                if owner_cold:
+                    break
+        if not owner_hot:
+            for r in rs:
+                if r.get("is_owner_hotkey") and (r.get("hotkey") or "").strip():
+                    owner_hot = r["hotkey"].strip()
+                    break
+
+        # 门槛分母：eligible alpha = alpha_out − 协议持有（taostats 不提供 AlphaBurned，
+        # 实际门槛略低，这里偏保守，宁可少报也不误报挑战）
+        alpha_out = _alpha(pool.get("alpha_out"))
+        protocol = _alpha(pool.get("subnet_protocol_alpha"))
+        eligible = max(0.0, alpha_out - protocol)
+        threshold = eligible * _GATE
+        if threshold <= 0:
+            continue
+
+        # 只算非 owner 的锁：
+        #   ① is_owner_hotkey（owner 自己锁在 owner hotkey）
+        #   ② is_owner_coldkey（owner 换一个 hotkey 自锁，如 SN126——不是真挑战）
+        #   ③ coldkey 与已识别 owner 冷钱包一致（上面两种的兜底）
+        cand = [r for r in rs
+                if not r.get("is_owner_hotkey")
+                and not r.get("is_owner_coldkey")
+                and not (owner_cold and (r.get("coldkey") or "").strip() == owner_cold)]
+        if not cand:
+            continue
+
+        # 按 hotkey 聚合（coalition：多个 coldkey 锁到同一个挑战 hotkey）
+        agg = collections.defaultdict(lambda: {
+            "conv": 0.0, "mass": 0.0, "perp_conv": 0.0, "perpetual": 0.0,
+            "coldkeys": set(), "locks": 0, "coldkey": "",
+        })
+        for r in cand:
+            a = agg[r.get("hotkey")]
+            c = _alpha(r.get("conviction"))
+            m = _alpha(r.get("amount_locked"))
+            a["conv"] += c
+            a["mass"] += m
+            a["locks"] += 1
+            ck = (r.get("coldkey") or "").strip()
+            if ck:
+                a["coldkeys"].add(ck)
+            if r.get("perpetual"):
+                a["perp_conv"] += c
+                a["perpetual"] += m
+        if not agg:
+            continue
+        hot, top = max(agg.items(), key=lambda kv: kv[1]["conv"])
+        if top["conv"] < max(_MIN_CONV_ALPHA, threshold * _MIN_GATE_RATIO):
+            continue
+
+        # 发起挑战地址：hotkey（conviction 落点）+ 出钱最多的 coldkey
+        coldkeys_sorted = sorted(top["coldkeys"])
+        main_cold = ""
+        if coldkeys_sorted:
+            # 用当前快照里该 hotkey 下 conviction 最大的 coldkey 作代表
+            reps = [r for r in cand if r.get("hotkey") == hot]
+            main_cold = max(reps, key=lambda r: _num(r.get("conviction"))).get("coldkey", "") or coldkeys_sorted[0]
+
+        ratio = top["conv"] / threshold if threshold else 0.0
+        age_ok = _age_ok(reg, log)
+        reg_days = None
+        if age_ok is False and reg:
+            try:
+                t = datetime.datetime.fromisoformat(reg.replace("Z", "+00:00"))
+                if t.tzinfo is None:
+                    t = t.replace(tzinfo=datetime.timezone.utc)
+                reg_days = (_ONE_YEAR_BLOCKS * _BLOCK_SECONDS -
+                            (datetime.datetime.now(datetime.timezone.utc) - t).total_seconds()) / 86400.0
+            except Exception:
+                reg_days = None
+        eta_days, eta_note = _estimate(top, threshold, age_ok, reg_days)
+
+        out.append({
+            "netuid": int(nid),
+            "challenger_hotkey": hot,
+            "challenger_coldkey": main_cold,
+            "challenger_supporters": len(top["coldkeys"]),
+            "owner_hotkey": owner_hot,
+            "owner_coldkey": owner_cold,
+            "conviction": top["conv"],
+            "locked_mass": top["mass"],
+            "threshold": threshold,
+            "eligible_alpha": eligible,
+            "ratio": ratio,
+            "eta_days": eta_days,
+            "eta_note": eta_note,
+            "age_ok": _age_ok(reg, log),
+            "registration": reg[:10] if reg else "",
+            "perpetual": bool(top["perp_conv"] >= top["conv"] * 0.5),
+        })
+    out.sort(key=lambda x: -x["ratio"])
+    return out
+
+
+def _estimate(top, threshold, age_ok, reg_days=None):
+    """启发式估算距离达标的天数，返回 (days_or_None, note)。
+
+    所有权转移需同时满足「conviction 过线」与「注册满 1 年」——
+    未满 1 年的子网，即使 conviction 已达标也要等到注册满一年后的 epoch。
+    """
+    c, m = top["conv"], top["mass"]
+    conv_days = None
+    if c < threshold:
+        if m <= threshold:
+            return None, "锁仓总量不足门槛，除非追加锁仓否则无法达标"
+        if top["perp_conv"] < c * 0.5:
+            return None, "衰减锁为主，conviction 先升后降，无法可靠估算"
+        try:
+            conv_days = _TAU_DAYS * math.log((m - c) / (m - threshold))
+        except (ValueError, ZeroDivisionError):
+            return None, "按当前锁仓无法估算"
+        if conv_days > 3650:
+            return None, "按当前锁仓需 10 年以上"
+
+    # 未满 1 年：还需等待注册满一年，取两个条件的较晚者
+    wait_age = (reg_days if reg_days and reg_days > 0 else 0) if age_ok is False else 0
+    if wait_age or conv_days is not None:
+        days = max(conv_days or 0.0, wait_age)
+        note = "按指数成熟估算（未满 1 年，需等到注册满一年）" if wait_age else "按指数成熟估算"
+        return days, note
+    return 0.0, "已达标，下个 epoch 生效"
+
+
+def format_report(items, now=None):
+    """生成可推送的中文报告（纯模板，不调模型、不编造）。"""
+    now = now or datetime.datetime.now(_TZ8)
+    lines = [
+        "⚔️ 链上治理权挑战快照 · %s" % now.strftime("%Y-%m-%d %H:%M"),
+        "数据源：taostats conviction / owners / pools / metrics（链上快照）",
+        "规则：子网满 1 年 + 单个 hotkey conviction > 18% eligible alpha → 下个 epoch 易主",
+        "已排除 owner 自身 hotkey/冷钱包自锁；预计时间按 MaturityRate≈43 天指数成熟估算（假设锁仓不变）",
+        "",
+    ]
+    if not items:
+        lines.append("当前无实质治理权挑战：非 owner 地址均未积累可观 conviction。")
+        return "\n".join(lines)
+
+    for i, it in enumerate(items[:_MAX_SHOW], 1):
+        lines.append("%d️⃣ SN%d  %s（挑战进度 %.1f%%）" %
+                     (i, it["netuid"],
+                      "🔴 已达标" if it["ratio"] >= 1 else ("🟠 逼近" if it["ratio"] >= 0.5 else "🟡 观察"),
+                      it["ratio"] * 100))
+        lines.append("  挑战方 hotkey：%s" % it["challenger_hotkey"])
+        lines.append("  挑战方 coldkey：%s%s" %
+                     (it["challenger_coldkey"],
+                      "（%d 个地址联合锁仓）" % it["challenger_supporters"] if it["challenger_supporters"] > 1 else ""))
+        lines.append("  被挑战 owner：%s（hotkey %s）" %
+                     (it["owner_coldkey"] or "未获取", _short(it["owner_hotkey"], 16)))
+        lines.append("  conviction：%s α / 门槛 %s α（eligible %s α）" %
+                     (_fmt(it["conviction"]), _fmt(it["threshold"]), _fmt(it["eligible_alpha"])))
+        if it["eta_days"] is not None and it["eta_days"] > 0:
+            eta = (now + datetime.timedelta(days=it["eta_days"])).strftime("%Y-%m-%d")
+            lines.append("  预计易主：约 %d 天后（%s）" % (round(it["eta_days"]), eta))
+        else:
+            lines.append("  预计易主：%s" % it["eta_note"])
+        reg = ("注册 %s，已满 1 年" % it["registration"]) if it["age_ok"] is True else \
+              ("注册 %s，未满 1 年" % it["registration"]) if it["age_ok"] is False else ""
+        if reg:
+            lines.append("  子网年龄：%s" % reg)
+        lines.append("")
+
+    if len(items) > _MAX_SHOW:
+        lines.append("（另有 %d 个子网有小额非 owner 锁仓，未达实质挑战门槛）" % (len(items) - _MAX_SHOW))
+    lines.append("⚠️ 预计时间为链上锁仓曲线外推，不代表必然易主；加仓/解锁/协议参数变更都会改变结果。")
+    lines.append("详见 https://taostats.io/subnets/conviction")
+    return "\n".join(lines)
+
+
+def _fmt(v):
+    v = float(v or 0)
+    if v >= 1e6:
+        return "%.2fM" % (v / 1e6)
+    if v >= 1e3:
+        return "%.1fK" % (v / 1e3)
+    return "%.0f" % v
+
+
+def run_challenge(cfg, push=True, log=None, now=None):
+    """主入口。返回 {ok, title, digest, items, error}。"""
+    P._CFG = cfg
+    log = log or (lambda s: None)
+    try:
+        items = collect(cfg, log)
+        digest = format_report(items, now)
+        title = "⚔️ 链上治理权挑战快照"
+        log("治理权挑战查询完成：%d 个子网有实质挑战" % len(items))
+        if push:
+            try:
+                P.push_feishu(cfg, title, digest)
+            except Exception as e:
+                log("治理权挑战 飞书推送失败（不影响 TG）：%s" % e)
+            try:
+                P.push_telegram(cfg, title, digest)
+            except Exception as e:
+                log("治理权挑战 TG 推送失败：%s" % e)
+        return {"ok": True, "title": title, "digest": digest,
+                "items": items, "kind": "challenge"}
+    except Exception as e:
+        log("治理权挑战查询失败：%s" % e)
+        return {"ok": False, "error": str(e),
+                "title": "⚠️ 链上治理权挑战查询失败",
+                "digest": "链上治理权挑战查询失败：%s\n请检查 taostats_api_key 与网络代理后重试。" % e,
+                "items": [], "kind": "challenge"}

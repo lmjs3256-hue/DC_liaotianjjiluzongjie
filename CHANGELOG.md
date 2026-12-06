@@ -8,9 +8,22 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.35** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.36** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
+
+---
+
+## v1.30.36 — 2026-12-06
+
+**新增链上治理权挑战查询（Conviction 所有权争夺），TG `/挑战` 命令**
+
+- **机制核实**：Bittensor 的「治理权挑战」= Conviction 所有权强制转移。挑战者把 alpha 锁到目标 hotkey 累积 conviction；子网注册满 1 年（2,629,800 区块）且**单个 hotkey** 的聚合 conviction 严格超过 18% eligible alpha（SubnetAlphaOut − 协议持有 − 已销毁）时，该 hotkey 下个 epoch 成为新 owner。多个 coldkey 可联合锁到同一挑战 hotkey（coalition），conviction 计入该 hotkey 聚合值。
+- **新增 `challenge_intel.py`**：复用 `gamma_intel._api_all` 与项目 taostats key，拉 `/v1/subnets/conviction`（495 条快照）、`/v1/subnets/owners`、`/v1/subnets/pools`（门槛分母）、`/v1/subnets/metrics`（注册时间）。按 hotkey 聚合非 owner 锁，排除 `is_owner_hotkey`/`is_owner_coldkey` 自锁（SN126 那种 owner 换 hotkey 自锁不是真挑战），owner 冷钱包从 owners 端点或快照反推（SN74 端点无记录）。输出挑战方 hotkey/coldkey、被挑战 owner、conviction 进度、预计易主时间。
+- **预计时间**：perpetual 锁按指数成熟 `c(t)=m−(m−c₀)e^(−t/τ)`（τ≈43.3 天）反推达标天数；未满 1 年的子网取「达标」与「注册满一年」较晚者；锁仓总量不足门槛/衰减锁为主时不硬估，如实写原因。明确标注为外推估算、不代表必然易主。
+- **实测**：SN74 为唯一逼近的实质挑战——8 个 coldkey 联合锁到 `5FxbnWf1rj…`，聚合 conviction 543.3K α / 门槛 641.2K α（84.7%），预计约 10 天后（2026-12-16）达标；SN73/SN18/SN10/SN117/SN24 为小额观察（3%~22%，锁仓总量不足）。SN126 已正确排除。
+- **接入**：`pipeline.py` 新增 `challenge` mode（`[nopush]`）；TG 新增 `/挑战`（别名 `/治理挑战`、`/所有权`、`/challenge`），走 `run_pipeline` 后台线程、双端推送、受白名单约束；HELP、底部键盘、BotFather 命令清单同步。
+- 回归 `test_challenge_v13036.py`（33/33），全量 `test_*.py` 全绿。规则文档升 v1.43。
 
 ---
 

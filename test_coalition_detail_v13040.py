@@ -72,7 +72,9 @@ ck(s and len(s["challenger_ck_detail"]) == 3, "明细数=3（去重后按 coldke
 ck(s and [d["locked"] for d in s["challenger_ck_detail"]] == [550000, 450000, 400000],
    "明细按锁仓量降序")
 rep = C.format_report(items)
-ck("联合锁仓地址（3 个）：" in rep, "报告标注联合地址数")
+ck("以下 3 个地址联合锁仓到该 hotkey（按锁仓量降序）：" in rep, "报告标明联合地址数与目标 hotkey")
+ck("挑战方 hotkey（联合锁仓目标）：" in rep, "报告明确标识锁仓目标 hotkey")
+ck("永续锁=锁定量冻结不衰减" in rep, "报告含永续锁术语说明")
 for a in ADDRS:
     link = "[%s](%s)" % (C._mask_addr(a), C._ACCOUNT_URL % a)
     ck(link in rep, "报告含 %s 的掩码链接" % C._mask_addr(a))
@@ -87,7 +89,7 @@ items1 = collect_with(api_single(1))
 s1 = next((x for x in items1 if x["netuid"] == 74), None)
 rep1 = C.format_report(items1)
 ck(s1 and len(s1["challenger_ck_detail"]) == 1, "单地址明细数=1")
-ck("联合锁仓地址" not in rep1, "单地址不显示联合块")
+ck("个地址联合锁仓到该 hotkey" not in rep1, "单地址不显示联合块")
 ck("挑战方 coldkey：" in rep1, "单地址保持旧格式")
 
 print("PASS %d / FAIL %d" % (len(PASS), len(FAIL)))

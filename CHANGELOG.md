@@ -8,9 +8,20 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.40** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.41** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
+
+---
+
+## v1.30.41 — 2026-12-06
+
+**治理权挑战：明确联合锁仓目标 + 解释「永续」**
+
+- 用户问：联合锁仓是锁到哪个地址？永续是什么意思？
+- 报告抬头增加术语行：永续锁=锁定量冻结不衰减、conviction 持续增长至锁仓量（不可取回、可外推时间）；衰减锁=锁仓量随时间解锁、conviction 先升后降（无法外推）。依据 Bittensor 官方文档（learnbittensor / docs.taomarketcap 的 Conviction 章节：默认衰减锁，切 perpetual 后锁定量冻结、conviction 无限成熟）。
+- hotkey 行改为「挑战方 hotkey（联合锁仓目标）」，列表标题改为「以下 N 个地址联合锁仓到该 hotkey（按锁仓量降序）」，明确这批地址的 conviction 落点就是该 hotkey。
+- 同步更新 `test_coalition_detail_v13040.py` 断言；全量 45 测试文件通过。版本 v1.30.41，规则文档 v1.48，README/CHANGELOG 同步。
 
 ---
 

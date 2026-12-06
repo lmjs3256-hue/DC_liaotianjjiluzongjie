@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""链上治理权挑战（Conviction 所有权争夺）查询 v1.30.40
+"""链上治理权挑战（Conviction 所有权争夺）查询 v1.30.41
 
 机制（Bittensor Conviction / ownership enforcement）：
   挑战者把 alpha 锁到某个 hotkey，随时间累积 conviction；
@@ -317,6 +317,8 @@ def format_report(items, now=None):
         "规则：子网满 1 年 + 单个 hotkey conviction > 18% eligible alpha → 下个 epoch 易主",
         "仅列锁仓总量已达门槛的子网；已排除 owner 自身 hotkey/冷钱包自锁",
         "预计时间按 MaturityRate≈43 天指数成熟估算（假设锁仓不变）；点地址看 taostats 详情",
+        "术语：永续锁=锁定量冻结不衰减、conviction 持续增长至锁仓量（不可取回，可外推时间）；"
+        "衰减锁=锁仓量随时间解锁、conviction 先升后降（无法外推）",
         "",
     ]
     if not items:
@@ -328,11 +330,11 @@ def format_report(items, now=None):
                      (i, it["netuid"],
                       "🔴 已达标" if it["ratio"] >= 1 else ("🟠 逼近" if it["ratio"] >= 0.5 else "🟡 观察"),
                       it["ratio"] * 100))
-        lines.append("  挑战方 hotkey：%s" % _addr_link(it["challenger_hotkey"]))
+        lines.append("  挑战方 hotkey（联合锁仓目标）：%s" % _addr_link(it["challenger_hotkey"]))
         # v1.30.40：联合锁仓的地址逐个列出，每个一行，掩码+可点链接（细节少的老数据回退单行）
         detail = it.get("challenger_ck_detail") or []
         if len(detail) > 1:
-            lines.append("  联合锁仓地址（%d 个）：" % len(detail))
+            lines.append("  以下 %d 个地址联合锁仓到该 hotkey（按锁仓量降序）：" % len(detail))
             for j, d in enumerate(detail[:_MAX_COALITION], 1):
                 lines.append("    %d. %s  锁仓 %s α / conv %s α%s" %
                              (j, _addr_link(d["coldkey"]), _fmt(d["locked"]),

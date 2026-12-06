@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""链上治理权挑战（Conviction 所有权争夺）查询 v1.30.36
+"""链上治理权挑战（Conviction 所有权争夺）查询 v1.30.39
 
 机制（Bittensor Conviction / ownership enforcement）：
   挑战者把 alpha 锁到某个 hotkey，随时间累积 conviction；
@@ -118,7 +118,16 @@ def collect(cfg, log=None):
     if not locks:
         raise RuntimeError("taostats conviction 无数据（检查 taostats_api_key / 网络代理）")
 
-    owner_by_nid = {r.get("netuid"): r for r in owners}
+    # owners 端点是「所有权变更历史」：同一 netuid 有多条记录，API 返回顺序是
+    # 新→旧（第一条是当前 owner，previous_owner 是旧 owner；后面是被换掉的历史记录）。
+    # 不能简单 dict 覆盖——那会把最后写入的「最旧记录」当成当前 owner（SN74 coldkey swap 踩坑）。
+    # 按 block_number 取最新一条作为当前 owner。
+    owner_by_nid = {}
+    for r in owners:
+        nid = r.get("netuid")
+        cur = owner_by_nid.get(nid)
+        if cur is None or _num(r.get("block_number")) > _num(cur.get("block_number")):
+            owner_by_nid[nid] = r
     pool_by_nid = {r.get("netuid"): r for r in pools}
     met_by_nid = {r.get("netuid"): r for r in metrics}
 
@@ -133,15 +142,19 @@ def collect(cfg, log=None):
         owner = owner_by_nid.get(nid) or {}
         met = met_by_nid.get(nid) or {}
         pool = pool_by_nid.get(nid) or {}
-        owner_cold = (owner.get("owner") or "").strip()
+        # owner 冷钱包来源优先级：
+        #   ① metrics.owner —— 当前快照的权威 owner（coldkey swap 后已是新 owner）
+        #   ② owners 历史表 —— 按 block_number 取到的最新一条（上面已处理，可能是 coldkey swap 记录，
+        #      其 owner 字段即当前 owner，previous_owner 才是旧 owner）
+        #   ③ conviction 自锁行反推 —— 前两者都缺失时兜底
+        # SN74 教训：旧版只看 owners 且 dict 覆盖取到最后一条历史（旧 owner 5HdKJJ…），
+        # 而 metrics.owner 已是 5D1VX…（2025-10-21 coldkey swap），故显示成了被换掉的旧地址。
+        owner_cold = (met.get("owner") or "").strip() or (owner.get("owner") or "").strip()
         owner_hot = (met.get("owner_hotkey") or "").strip()
         reg = met.get("registration_timestamp") or ""
 
-        # owner 冷钱包兜底：owners 端点可能没有该子网（如 SN74），
-        # 从 conviction 快照里 is_owner_coldkey 的行反推。
         if not owner_cold:
             # 优先 is_owner_coldkey 行；否则用 is_owner_hotkey 行的 coldkey
-            # （SN74：owners 端点无记录，owner hotkey 自锁行的 coldkey 才是 owner 冷钱包）
             for flag in ("is_owner_coldkey", "is_owner_hotkey"):
                 for r in rs:
                     if r.get(flag) and (r.get("coldkey") or "").strip():

@@ -8,9 +8,19 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.38** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.39** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
+
+---
+
+## v1.30.39 — 2026-12-06
+
+**修复治理权挑战把旧 owner 当成当前 owner（SN74 coldkey swap）**
+
+- 用户发现 `/挑战` 里 SN74 的「被挑战 owner」显示 `5HdKJJ…a1aQ`，而 taostats 当前 owner 是 `5D1VX…UPvS`。根因：taostats `/v1/subnets/owners` 返回的是**所有权变更历史**（同一 netuid 多条，API 顺序新→旧），旧代码 `owner_by_nid = {r["netuid"]: r for r in owners}` 用字典覆盖，恰好把最后写入的**最旧历史记录**（2025-03-08 的 `5HdKJJ…`）当成当前 owner；SN74 在 2025-10-21 做过 coldkey swap，owner 已换成 `5D1VX…`。
+- 修复 owner 冷钱包三层来源优先级：① `metrics.owner`（当前快照权威值，swap 后即新 owner）→ ② owners 历史表按 `block_number` 取最新一条（不再 dict 盲覆盖）→ ③ conviction 自锁行反推兜底。owner hotkey 仍取 `metrics.owner_hotkey`。
+- 实测：SN74 当前 owner 已正确显示为 `5D1V…UPvS`（链接指向 `5D1VX…UPvS`）；挑战方 hotkey、8 地址联合锁仓、84.8% 进度、预计易主日均不变。新增 `test_challenge_owner_swap_v13039.py`（11/11，覆盖 metrics 优先 / 历史表按最新 block / 旧 owner 不出现），原有 `test_challenge_v13036.py` 42/42 仍通过。
 
 ---
 

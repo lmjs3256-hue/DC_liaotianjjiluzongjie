@@ -17,7 +17,12 @@
 "实质挑战"筛选：
   1) 排除 is_owner_hotkey 的锁（owner 自己锁在自己 hotkey 上）
   2) 排除 coldkey == 当前 owner coldkey 的锁（owner 换 hotkey 自锁，如 SN126，不是真挑战）
-  3) 按 hotkey 聚合 conviction，取最高者；要求 ≥ 1000 α 且 ≥ 门槛的 3%（避免噪音）
+  3) 按 hotkey 聚合 conviction，取最高者
+  4) **只列锁仓总量（amount_locked 聚合）已达 18% 门槛者**——锁总量够不到门槛，
+     再怎么用时间成熟也无法达标；这类小额观察不再占用报告篇幅
+
+地址展示（v1.30.37）：hotkey/coldkey 只显示首尾各 4 位，中间以省略号隐藏；
+  完整地址放进 Markdown 链接 `https://taostats.io/account/<地址>`，飞书/TG 均可点击。
 
 预计达成时间（perpetual 锁为主时）：
   conviction 指数趋近 locked mass：c(t) = m − (m − c₀)·e^(−t/τ)
@@ -42,6 +47,9 @@ _TAU_DAYS = _MATURITY_BLOCKS * _BLOCK_SECONDS / 86400.0   # ≈ 43.28 天
 _MIN_CONV_ALPHA = 1000.0           # 实质挑战最小 conviction（α）
 _MIN_GATE_RATIO = 0.03             # 或至少达到门槛的 3%
 _MAX_SHOW = 12                     # 报告最多列多少子网
+_ACCOUNT_URL = "https://taostats.io/account/%s"   # taostats 单地址详情页（官方文档口径）
+_ADDR_HEAD = 4                     # 地址只显示前 4 位
+_ADDR_TAIL = 4                     # 地址只显示后 4 位
 
 
 def _num(v):
@@ -56,9 +64,22 @@ def _alpha(v):
     return _num(v) / 1e9
 
 
-def _short(s, n=10):
-    s = (s or "").strip()
-    return (s[:n] + "…") if len(s) > n else (s or "（空）")
+def _mask_addr(addr):
+    """地址只显示首尾各 4 位，中间隐藏（v1.30.37）。"""
+    s = (addr or "").strip()
+    if not s:
+        return ""
+    if len(s) <= _ADDR_HEAD + _ADDR_TAIL:
+        return s
+    return "%s…%s" % (s[:_ADDR_HEAD], s[-_ADDR_TAIL:])
+
+
+def _addr_link(addr):
+    """掩码地址包成 taostats 可点击链接；完整地址只在 URL 里，不在正文暴露。"""
+    s = (addr or "").strip()
+    if not s:
+        return "未获取"
+    return "[%s](%s)" % (_mask_addr(s), _ACCOUNT_URL % s)
 
 
 def _age_ok(registration_timestamp, log=None):
@@ -175,6 +196,13 @@ def collect(cfg, log=None):
         if not agg:
             continue
         hot, top = max(agg.items(), key=lambda kv: kv[1]["conv"])
+        # v1.30.37：只列锁仓总量已达门槛者。锁总量 < 门槛时，conviction 再成熟
+        # 也只能趋近锁总量，永远过不了 18% 线，属于小额观察，不再占报告篇幅。
+        if top["mass"] < threshold:
+            if log:
+                log("SN%d 锁仓总量 %.0f α 未达门槛 %.0f α，跳过" %
+                    (nid, top["mass"], threshold))
+            continue
         if top["conv"] < max(_MIN_CONV_ALPHA, threshold * _MIN_GATE_RATIO):
             continue
 
@@ -258,11 +286,12 @@ def format_report(items, now=None):
         "⚔️ 链上治理权挑战快照 · %s" % now.strftime("%Y-%m-%d %H:%M"),
         "数据源：taostats conviction / owners / pools / metrics（链上快照）",
         "规则：子网满 1 年 + 单个 hotkey conviction > 18% eligible alpha → 下个 epoch 易主",
-        "已排除 owner 自身 hotkey/冷钱包自锁；预计时间按 MaturityRate≈43 天指数成熟估算（假设锁仓不变）",
+        "仅列锁仓总量已达门槛的子网；已排除 owner 自身 hotkey/冷钱包自锁",
+        "预计时间按 MaturityRate≈43 天指数成熟估算（假设锁仓不变）；点地址看 taostats 详情",
         "",
     ]
     if not items:
-        lines.append("当前无实质治理权挑战：非 owner 地址均未积累可观 conviction。")
+        lines.append("当前无锁仓总量达门槛的治理权挑战；小额锁仓即使成熟也无法过 18% 线，不再列出。")
         return "\n".join(lines)
 
     for i, it in enumerate(items[:_MAX_SHOW], 1):
@@ -270,12 +299,12 @@ def format_report(items, now=None):
                      (i, it["netuid"],
                       "🔴 已达标" if it["ratio"] >= 1 else ("🟠 逼近" if it["ratio"] >= 0.5 else "🟡 观察"),
                       it["ratio"] * 100))
-        lines.append("  挑战方 hotkey：%s" % it["challenger_hotkey"])
+        lines.append("  挑战方 hotkey：%s" % _addr_link(it["challenger_hotkey"]))
         lines.append("  挑战方 coldkey：%s%s" %
-                     (it["challenger_coldkey"],
+                     (_addr_link(it["challenger_coldkey"]),
                       "（%d 个地址联合锁仓）" % it["challenger_supporters"] if it["challenger_supporters"] > 1 else ""))
         lines.append("  被挑战 owner：%s（hotkey %s）" %
-                     (it["owner_coldkey"] or "未获取", _short(it["owner_hotkey"], 16)))
+                     (_addr_link(it["owner_coldkey"]), _addr_link(it["owner_hotkey"])))
         lines.append("  conviction：%s α / 门槛 %s α（eligible %s α）" %
                      (_fmt(it["conviction"]), _fmt(it["threshold"]), _fmt(it["eligible_alpha"])))
         if it["eta_days"] is not None and it["eta_days"] > 0:
@@ -313,7 +342,7 @@ def run_challenge(cfg, push=True, log=None, now=None):
         items = collect(cfg, log)
         digest = format_report(items, now)
         title = "⚔️ 链上治理权挑战快照"
-        log("治理权挑战查询完成：%d 个子网有实质挑战" % len(items))
+        log("治理权挑战查询完成：%d 个子网锁仓总量达门槛" % len(items))
         if push:
             try:
                 P.push_feishu(cfg, title, digest)

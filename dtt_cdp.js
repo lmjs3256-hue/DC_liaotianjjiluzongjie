@@ -37,6 +37,20 @@ async function connectPage() {
   return { browser, ctx, page };
 }
 
+// v1.30.38：取数时注入的 session 只写 localStorage，页面若停在 /login 不会自动跳转，
+// 用户看到的就是「dtt 登录窗口一直弹出」。会话有效时把页面切回站点首页（仪表盘）。
+async function leaveLoginPage(page) {
+  try {
+    const u = new URL(page.url());
+    if (u.pathname !== '/login') return;
+    const valid = await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem('session') || 'null');
+      return !!(s && s.token && !(s.expiresAt && Date.now() > s.expiresAt));
+    });
+    if (valid) await page.goto(ORIGIN, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  } catch (_) {}
+}
+
 async function probe() {
   const { browser, page } = await connectPage();
   try {
@@ -159,6 +173,7 @@ async function fetchRange(start, end) {
     } catch (_) {}
     return { ok: true, events: all, keywordSN: kmap, keywords, platforms: plats, pages, apiError };
   }, { start, end, inject });
+  if (result && result.ok) await leaveLoginPage(page);
   out(result);
 }
 
@@ -236,6 +251,7 @@ async function snChannel(argsJson) {
     return { ok: true, events: all, keywordIds: kwIds, platformName: args.platformId,
              platformId: args.platformId };
   }, args);
+  if (result && result.ok) await leaveLoginPage(page);
   out(result);
 }
 
@@ -301,6 +317,7 @@ async function groupMessages(argsJson) {
     } catch (e) {}
     return { ok: true, events: all, pages: args.groupIds.length, apiError, groups };
   }, args);
+  if (result && result.ok) await leaveLoginPage(page);
   out(result);
 }
 
@@ -385,6 +402,7 @@ async function cdpLogin() {
       return out({ ok: false, error: '登录成功但保存会话失败：' + String(e) });
     }
     const user = await page.evaluate(() => JSON.parse(localStorage.getItem('user') || '{}'));
+    await leaveLoginPage(page);
     out({ ok: true, renewed: true, email: user.email || '', expiresAt: sess.expiresAt || null });
   } catch (e) {
     out({ ok: false, error: String(e && e.message || e) });

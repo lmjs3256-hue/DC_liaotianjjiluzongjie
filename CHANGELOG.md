@@ -8,9 +8,30 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.36** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.38** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
+
+---
+
+## v1.30.38 — 2026-12-06
+
+**修复 dtt 真人 Edge 一直停在/弹出登录窗口**
+
+- 实测 `dtt_cdp.js probe`：Edge 的 dtt 标签停在 `/login` 且 `hasSession=false`，但落盘会话仍有效（服务端 API 200，有效期到 12-13）。根因是取数时注入 session 只写 `localStorage`、不刷新页面，前端不会自动从登录页跳走；守护重启 Edge 时也会先打开站点根目录显示登录页，于是用户看到登录窗口反复出现。
+- `dtt_cdp.js` 新增 `leaveLoginPage(page)`：`fetch` / `snchannel` / `groupmessages` / `login` 成功后，若页面仍在 `/login` 且本地会话有效，自动导航回站点首页（仪表盘）。无效会话不跳转，避免把真登录态冲掉。
+- 已实测：先把页面强制切到 `/login`，再跑一次 CDP 取数，页面自动回到 `https://dtt.bigcatking.cc/` 仪表盘，取数 342 条正常。回归 `test_cdp_login_v13025.py` 增加 2 项断言。
+
+---
+
+## v1.30.37 — 2026-12-06
+
+**治理权挑战报告：地址首尾掩码 + taostats 可点链接；只列锁仓总量达门槛者**
+
+- 报告里的 hotkey / coldkey 不再全文显示，改为**首尾各 4 位 + 中间省略号**（如 `5Fxb…BPuh`）；显示文字包成 Markdown 链接指向 `https://taostats.io/account/<完整地址>`（官方文档口径，已实测可打开），飞书 lark_md 与 TG 基础 Markdown 均可点击；完整地址只出现在 URL 里，不进可见正文。
+- `collect()` 新增硬筛选：按 hotkey 聚合的 `amount_locked`（锁仓总量）**低于 18% eligible alpha 门槛的子网直接跳过**——conviction 只会指数趋近锁总量，锁总量不够则永远过不了线，不再以「小额观察」占篇幅。实测从 6 条收敛到 1 条（SN74）；报告抬头与空稿文案同步改为「仅列锁仓总量已达门槛者」。
+- 回归 `test_challenge_v13036.py` 扩到 **42/42**（新增掩码、链接、短地址、空地址、锁总量不足过滤、正文不暴露完整地址等断言）；全量 `test_*.py` 全绿。
+- `pipeline.py challenge nopush` 实跑：SN74 唯一达门槛，进度 84.8%，预计 2026-12-16 达标；地址显示为 `5Fxb…BPuh` 等可点链接。
 
 ---
 

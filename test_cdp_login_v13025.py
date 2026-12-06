@@ -30,6 +30,11 @@ check("cdp脚本含login命令", "cmd === 'login'" in js)
 check("login读环境变量账号", "DTT_LOGIN_EMAIL" in js and "DTT_LOGIN_PASSWORD" in js)
 check("login落盘新会话", "dtt_session_localStorage.json" in js and "renewed: true" in js)
 check("login做服务端API校验", "api/events/list" in js and "verified" in js)
+# v1.30.38：session 注入后页面仍停在 /login 会反复显示登录窗口，取数/登录后要切回首页
+check("取数与登录后自动离开登录页", js.count("await leaveLoginPage(page)") >= 4,
+      str(js.count("await leaveLoginPage(page)")))
+check("仅有效会话才切首页", "u.pathname !== '/login'" in js
+      and "s.expiresAt && Date.now() > s.expiresAt" in js)
 
 # ---- 2. _run_cdp 传 extra_env ----
 orig_run_cdp = CF._run_cdp

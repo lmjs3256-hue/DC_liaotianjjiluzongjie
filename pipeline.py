@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.41"
+__version__ = "1.30.42"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -4975,6 +4975,72 @@ def resummarize_with_feedback(cfg, day_str, feedback, targets=None):
     return digest
 
 
+# ===== 针对已生成投研报告的问答（v1.30.42）=====
+# 用户 /retry 问「SN23日报里提到的phase 4是什么？」时，只读那份报告原文回答，
+# 不重跑日报、也不重做整份投研。只基于报告，报告没写就如实说，绝不编造。
+_QA_SYSTEM_PROMPT = """你是子网投研助手。用户针对一份**已生成的子网重要事件跟踪报告**提问，请只基于下面提供的报告原文回答。
+
+硬性要求：
+1. 中文、简短、通俗，直接回答用户问的名词/事件，不要复述整份报告；
+2. **只用报告里写到的事实**：谁、何时、做了什么、金额/进度都照报告说，不编造、不脑补、不从外部知识补充；
+3. 报告里确实没有就明说「这份报告里没有提到」，并指出报告里最接近的相关内容，不要硬编；
+4. 解释名词时把报告里与该名词相关的原句事实一并说清；
+5. 不要输出「根据报告/综上所述」这类元说明，不加免责套话。"""
+
+
+def research_qa(cfg, sn_arg, question, targets=None):
+    """针对某子网最近一份投研报告回答问题（不重跑日报/投研、不重新导出）。
+
+    只读已有报告 body + 一次 LLM 调用，约几秒完成。返回 (title, answer, report_date)。
+    """
+    import subnet_archive as SA
+    sn = SA.resolve_sn(sn_arg, cfg)
+    if sn is None:
+        raise RuntimeError("认不出子网：%s" % sn_arg)
+    arc_dir = SA.get_arc_dir(cfg)
+    arc = SA.load_archive(arc_dir, sn) or {}
+    reps = [r for r in (arc.get("reports") or []) if r.get("date")]
+    if not reps:
+        raise RuntimeError("SN%d 还没有投研报告，无法针对报告回答" % sn)
+    reps.sort(key=lambda r: r.get("date") or "", reverse=True)
+    rep = reps[0]
+    body = (rep.get("body") or "").strip()
+    if not body:
+        # 老档案正文只在 research_*.md，archive.json 只留摘要
+        f = rep.get("file") or ""
+        if f:
+            p = f if os.path.isabs(f) else os.path.join(arc_dir, "SN%d" % sn, os.path.basename(f))
+            if os.path.exists(p):
+                with open(p, encoding="utf-8") as fh:
+                    body = fh.read().strip()
+    if not body:
+        raise RuntimeError("SN%d 最近报告（%s）正文为空，无法回答" % (sn, rep.get("date")))
+    log("报告问答：SN%d 报告（%s，%d 字）回答：%s" %
+        (sn, rep.get("date"), len(body), (question or "")[:80]))
+    text_block = "【用户问题】%s\n\n【SN%d 重要事件跟踪报告（%s）原文】\n%s" % (
+        question, sn, rep.get("date"), body)
+    answer = (call_deepseek(cfg, text_block, system_prompt=_QA_SYSTEM_PROMPT) or "").strip()
+    if not answer:
+        raise RuntimeError("模型未给出回答")
+    title = "🔍 SN%d 报告问答（%s）" % (sn, rep.get("date"))
+    # None=双推；[] = 只生成不推（测试/预览用）；列表=指定渠道
+    want = [x.lower() for x in (["feishu", "tg"] if targets is None else targets)]
+    if cfg.get("push_enabled", True):
+        if "feishu" in want:
+            try:
+                push_feishu(cfg, title, answer)
+            except Exception as e:
+                log("飞书推送异常：%s" % e)
+        if "tg" in want:
+            try:
+                push_telegram(cfg, title, answer)
+            except Exception as e:
+                log("Telegram 推送异常：%s" % e)
+    else:
+        log("push_enabled=false，仅打印：\n%s" % answer)
+    return title, answer, rep.get("date")
+
+
 # 中文 / 英文「昨天 / 最新 / 今天」等别名，统一解析成具体日期，方便 TG 按钮与手输
 YESTERDAY_ALIASES = {"昨日", "昨天", "yesterday", "latest", "最新", "y"}
 TODAY_ALIASES = {"今日", "今天", "today", "t"}
@@ -5148,13 +5214,14 @@ if __name__ == "__main__":
     ap.add_argument("-V", "--version", action="version",
                     version="DTAO price-talk pipeline v%s" % __version__)
     ap.add_argument("mode", nargs="?", default="daily",
-                    choices=["daily", "weekly", "repush", "resummarize", "chat", "archive", "research", "wallet", "community", "community_confirm", "community_reconfirm", "tg_group", "gamma", "challenge"],
+                    choices=["daily", "weekly", "repush", "resummarize", "chat", "archive", "research", "research_qa", "wallet", "community", "community_confirm", "community_reconfirm", "tg_group", "gamma", "challenge"],
                     help="daily=导出并推送（可跟日期，省略则前一天）；weekly=周报；"
                          "repush=仅补推已生成的日报（不重导/不重算）；"
                          "resummarize=按反馈重总结（日期 反馈内容 [tg|feishu]）；"
                          "chat=水聊总结（[日期] [天数]，只读已有导出、不重新导出）；"
                          "archive=子网建档（[天数|日期…]，只读已有导出，按子网单独存档）；"
                          "research=子网投研（子网编号/名称 [天数] [tg|feishu]，读档案+全网交叉验证）；"
+                         "research_qa=针对已生成投研报告问答（子网 问题 [tg|feishu]，只读报告原文，不重跑）；"
                          "wallet=人工补录回购地址（子网 地址 [备注]，自动归档不会覆盖）；"
                          "community=Bittensor社区消息日报（dtt版）（[昨日|今日|日期] [nopush]，默认昨日；"
                          "取所选日00:00到当前，命令触发不定时；会话失效可用本地凭据自动续期）；"
@@ -5165,7 +5232,8 @@ if __name__ == "__main__":
     ap.add_argument("extra", nargs="*",
                     help="daily: 一个或多个日期 YYYY-MM-DD；repush: 日期 [tg|feishu]（省略则双推）；"
                          "resummarize: 日期 反馈内容 [tg|feishu]；chat: [日期] [天数] [tg|feishu]；"
-                         "archive: [天数 N 或 日期…]；research: 子网 [天数] [tg|feishu]")
+                         "archive: [天数 N 或 日期…]；research: 子网 [天数] [tg|feishu]；"
+                         "research_qa: 子网 问题 [tg|feishu]")
     args = ap.parse_args()
     try:
         if args.mode == "weekly":
@@ -5415,6 +5483,22 @@ if __name__ == "__main__":
             title, digest, path = SR.run_research(cfg, sn_arg, targets or None,
                                                  days=days_n, log=log, feedback=feedback)
             log("投研报告：%s" % path)
+        elif args.mode == "research_qa":
+            # 针对已生成投研报告的提问：只读报告原文回答，不重跑日报/投研
+            cfg = load_config()
+            rest = list(args.extra)
+            targets = []
+            while rest and rest[-1].lower() in ("feishu", "tg"):
+                targets.insert(0, rest.pop().lower())
+            if len(rest) < 2:
+                raise RuntimeError("research_qa 需要：子网 问题，例如："
+                                   "python pipeline.py research_qa 23 \"phase 4 是什么\"")
+            sn_arg = rest.pop(0)
+            question = " ".join(rest).strip()
+            if not question:
+                raise RuntimeError("research_qa 问题为空")
+            title, answer, rpt_day = research_qa(cfg, sn_arg, question, targets or None)
+            log("报告问答完成：%s（报告 %s）" % (title, rpt_day))
         else:
             main(args)
     except BaseException as e:

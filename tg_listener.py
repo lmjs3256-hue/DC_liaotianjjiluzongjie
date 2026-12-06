@@ -401,6 +401,9 @@ HELP = (
     "/retry 反馈内容 按你的意见/补充事实重总结并重推\n"
     "   例：/retry SN34 是宣布转型，不是跑路\n"
     "   可指定日期：/retry 2026-10-30 反馈内容\n"
+    "★ 提问式反馈（带问号/「是什么」+ 子网编号 + 近期做过投研）→ **只从那份报告里找答案**，\n"
+    "   不重跑日报、不重做投研。例：/retry SN23日报里的phase 4是什么？\n"
+    "   事实反馈（陈述句）仍是重做/重总结：「SN127 已改名为 Zils」→ 重做投研报告\n"
     "★ 反馈里带子网编号、且该子网最近做过投研 → **重做投研报告**（不是重跑日报）\n"
     "   例：/retry 127 已改名为 Zils，报告名字错了\n"
     "   投研会以链上身份为准核对名称，并按你的反馈逐条修正后重推\n"
@@ -1754,6 +1757,118 @@ def run_feedback(day, feedback, chat_id):
     log("已按用户反馈启动重总结：%s / %s" % (day, feedback[:60]))
 
 
+# ===== /retry 提问型反馈 → 针对已生成报告问答（v1.30.42）=====
+# 只认「疑问句 + 子网编号 + 该子网近期有投研报告」。事实反馈是陈述句，一律不命中，
+# 仍走原来的日报重总结 / 投研重做两条路，不会漏处理。
+_QA_QUESTION_WORDS = (
+    r"是什么|什么意思|什么是|什么叫|指什么|啥意思|为什么|怎么回事|哪一个|哪几个|哪些|"
+    r"解释一下|说明一下|讲讲|介绍下|介绍一下|\?|？"
+)
+_QA_DIGEST_FIX_WORDS = r"漏|错|多写|少写|写错|补上|补写|改一下|改为|不对|有问题"
+# 明确指向「日报本身」的说法 → 那是问/改日报，不是问子网投研报告。
+# 注意「SN23日报」这种子网+日报的口语说法不算——用户就管投研跟踪报告叫「SNxx日报」。
+_QA_DIGEST_POINTER = (
+    r"今天的?日报|今日的?日报|昨天的?日报|当日的?日报|这(份|篇|条)日报|"
+    r"水聊日报|群日报|社区日报|频道日报|DC日报|tg日报|每天的日报|总结日报"
+)
+
+
+def _research_question_sn(feedback, day=None, within_hours=72):
+    """判断这条 /retry 反馈是不是「针对某子网投研报告的提问」；是则返回 SN。
+
+    触发条件（必须同时满足）：
+      1. 是疑问句：含疑问词/?/？；
+      2. 带子网编号（SNxx/#xx/裸数字）或已建档子网名；
+      3. 该子网有投研报告且够新（默认 72h 内；给了 day 则认那天的）。
+
+    明确排除（避免吞掉本该走日报重总结的反馈）：
+      - 反馈点名「日报/周报/总结」且含修改诉求（漏/错/补/改…）→ 那是改日报，不是问报告；
+      - 引用日报原句 + 批评表述 → 走日报重总结（与 _research_sn_of_feedback 同一事故口径）。
+    """
+    import subnet_archive as SA
+    f = feedback or ""
+
+    # 1) 必须是疑问句
+    if not re.search(_QA_QUESTION_WORDS, f):
+        return None
+
+    # 2) 排除「问/改日报本身」：明确指向日报 +（修改词 或 日报指针）
+    if re.search(_QA_DIGEST_POINTER, f) or (
+            re.search(r"日报|周报|总结", f) and re.search(_QA_DIGEST_FIX_WORDS, f)):
+        log("反馈指向日报本身，不走报告问答，交日报重总结/修改")
+        return None
+    _quoted = bool(re.search(r"[\"“「『][^\"”」』]{8,}[\"”」』]", f))
+    _wording = bool(re.search(r"这句话|这句|表述|说法|不通|矛盾|读不懂|看不懂|歧义|张冠李戴|搞反", f))
+    if _quoted and _wording:
+        log("反馈引用原句并批评表述，不走报告问答，交日报重总结")
+        return None
+
+    # 3) 找子网编号：SNxx / #xx，其次裸数字（1-255），最后子网名
+    sn = None
+    m = re.search(r"(?i)\b(?:sn|subnet)\s*#?\s*(\d{1,3})\b", f) or re.search(r"#\s*(\d{1,3})\b", f)
+    if m:
+        sn = int(m.group(1))
+    if sn is None:
+        for tok in re.findall(r"(?<!\d)(\d{1,3})(?!\d)", f):
+            n = int(tok)
+            if 1 <= n <= 255:
+                sn = n
+                break
+    if sn is None:
+        try:
+            kb = SA.load_kb()
+            nidx = SA.name_index(kb)
+            for tok in re.findall(r"[A-Za-z][\w.\-]{2,30}", f):
+                low = SA.ascii_name(tok).lower()
+                if low in nidx:
+                    sn = nidx[low]
+                    break
+        except Exception:
+            sn = None
+    if sn is None:
+        return None
+
+    # 4) 该子网必须有投研报告且够新
+    cfg = P._CFG or P.load_config()
+    arc = SA.load_archive(SA.get_arc_dir(cfg), sn) or {}
+    reps = [r for r in (arc.get("reports") or []) if r.get("date")]
+    if not reps:
+        return None
+    reps.sort(key=lambda r: r.get("date") or "", reverse=True)
+    newest = reps[0].get("date") or ""
+    if day:
+        if not any(r.get("date") == day for r in reps):
+            return None
+    else:
+        try:
+            d = datetime.datetime.strptime(newest, "%Y-%m-%d")
+            age_h = (datetime.datetime.now() - d).total_seconds() / 3600.0
+        except Exception:
+            return None
+        if age_h > within_hours:
+            return None
+    log("反馈命中报告问答：SN%d（最近报告 %s），只读报告回答不重跑" % (sn, newest))
+    return sn
+
+
+def _report_qa_worker(sn, question, chat_id):
+    """后台线程：针对已生成报告问答（独立子进程，用最新 prompt）。"""
+    try:
+        safe_send(chat_id, "🔍 收到，正在从 SN%d 最近那份报告里找答案（只读报告，不重跑日报/投研）…" % sn)
+        _run_pipeline_sync(["research_qa", str(sn), question], chat_id)
+    except Exception as e:
+        log("报告问答失败：%s" % e)
+        try:
+            safe_send(chat_id, "❌ 报告问答失败：%s" % e)
+        except Exception:
+            pass
+
+
+def run_report_qa(sn, question, chat_id):
+    threading.Thread(target=_report_qa_worker, args=(sn, question, chat_id), daemon=True).start()
+    log("已启动报告问答：SN%d / %s" % (sn, question[:60]))
+
+
 def _research_sn_of_feedback(feedback, day=None, within_hours=72):
     """判断这条反馈针对的是不是某个子网的**投研报告**；是则返回 SN 编号。
 
@@ -2332,6 +2447,14 @@ def handle(text, chat_id, from_id=None, msg=None):
                           "例：/retry SN34 是团队宣布转型，不是跑路\n"
                           "    /retry 127 已改名为 Zils   ← 127 刚做过投研时，会重做投研报告\n"
                           "也可指定日期：/retry 2026-10-30 反馈内容")
+            return
+        # 提问型反馈（疑问句 + SN + 近期有投研报告）→ 只读那份报告回答问题。
+        # v1.30.42 事故：用户刚做完 SN23 投研，/retry「SN23日报里提到的phase 4是什么？」
+        # 被旧逻辑的「日报」一票否决判成日报重总结，重跑 212 条消息且完全没碰到投研报告。
+        # 提问走问答；陈述事实（「SN23 已改名」）仍走下面的投研重做，互不吞并。
+        _qa_sn = _research_question_sn(feedback, day)
+        if _qa_sn is not None:
+            run_report_qa(_qa_sn, feedback, chat_id)
             return
         # 反馈带子网编号且该子网刚做过投研 → 走投研重做。
         # 为什么需要这一步：用户对「SN127 投研报告」提意见，如果落到日报重总结路径，

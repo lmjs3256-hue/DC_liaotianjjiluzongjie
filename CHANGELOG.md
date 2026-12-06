@@ -8,9 +8,21 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.42** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.43** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
+
+---
+
+## v1.30.43 — 2026-12-06
+
+**dtt 浏览器登录窗不再弹：真人 Edge 藏到后台 + 页面自愈**
+
+- 事故：dtt 专属 Edge 的登录窗口又弹到桌面。根因：guard 用 `subprocess.Popen` 拉起 Edge 时的 `CREATE_NO_WINDOW` 只隐藏控制台、**不隐藏 Edge 的 GUI 主窗口**；且新 Edge 打开首页后 localStorage 无凭证 → 前端跳 `/login`，v1.30.38 的 `leaveLoginPage()` 只在取数成功后才调用，平时没人把窗口藏起来/维持登录态。
+- 修复（`dtt_cdp_guard.py`）：① 每次拉起 Edge 后 + 每轮巡检（10s）用 ctypes `ShowWindow(SW_HIDE)` **幂等隐藏 dtt 窗口**，只匹配标题含「消息集合监控 / dtt.bigcatking.cc」的窗口，不动用户自己的 Edge/Chrome；② 拉起后调用 `dtt_cdp.js heal` 注入落盘凭证 + 离开 `/login`，页面自愈不再露登录框。设 `DTT_EDGE_VISIBLE=1` 可跳过隐藏（人工登录/排障）。
+- 关键点：Cloudflare 要求真人浏览器（`webdriver=false`），**不能用 headless**；实测隐藏窗口后 CDP 取数照常（ok=true, webdriver=false），只藏 GUI、不杀进程/端口。
+- 新增 `dtt_cdp.js heal` 命令（只注入凭证 + 切首页，不抓数据，不覆盖 Edge 里更新的有效会话）。
+- 回归 `test_dtt_hidden_v13043.py`（18/18，覆盖隐藏/自愈/开关/只匹配 dtt 窗口）；全量 47 测试文件通过。规则文档 v1.50，README/CHANGELOG 同步。
 
 ---
 

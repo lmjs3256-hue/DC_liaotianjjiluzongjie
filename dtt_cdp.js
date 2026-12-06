@@ -51,6 +51,43 @@ async function leaveLoginPage(page) {
   } catch (_) {}
 }
 
+// v1.30.43：页面自愈——把落盘凭证注入当前Edge、并在会话有效时离开 /login。
+// 供 guard 在拉起 Edge 后调用，避免新窗口停在登录页露给用户（弹窗观感）。
+// 只读 localStorage、不抓数据；当前会话有效则不覆盖（尊重真人Edge里更新的登录态）。
+async function heal() {
+  const { page } = await connectPage();
+  try {
+    if (!page.url().includes('dtt.bigcatking.cc')) {
+      await page.goto(ORIGIN, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    }
+    let inject = null;
+    try {
+      const f = path.join(process.env.USERPROFILE || '', '.pw-browser', 'dtt_session_localStorage.json');
+      if (fs.existsSync(f)) inject = JSON.parse(fs.readFileSync(f, 'utf8'));
+    } catch (_) {}
+    const st = await page.evaluate(async (args) => {
+      const cur = JSON.parse(localStorage.getItem('session') || 'null');
+      const curValid = cur && cur.token && !(cur.expiresAt && Date.now() > cur.expiresAt);
+      if (!curValid && args.inject && args.inject.session) {
+        try {
+          const s = JSON.parse(args.inject.session);
+          if (s && s.token && !(s.expiresAt && Date.now() > s.expiresAt)) {
+            localStorage.setItem('session', args.inject.session);
+            if (args.inject.user) localStorage.setItem('user', args.inject.user);
+          }
+        } catch (_) {}
+      }
+      const sess = JSON.parse(localStorage.getItem('session') || 'null');
+      return { ok: !!(sess && sess.token && !(sess.expiresAt && Date.now() > sess.expiresAt)),
+               href: location.href };
+    }, { inject });
+    if (st.ok) await leaveLoginPage(page);
+    out({ ok: true, sessionValid: !!st.ok, href: page.url() });
+  } catch (e) {
+    out({ ok: false, error: String(e && e.message || e) });
+  }
+}
+
 async function probe() {
   const { browser, page } = await connectPage();
   try {
@@ -477,6 +514,7 @@ async function tweetReplies(tweetId) {
   const cmd = process.argv[2] || 'probe';
   try {
     if (cmd === 'probe') await probe();
+    else if (cmd === 'heal') await heal();
     else if (cmd === 'fetch') await fetchRange(process.argv[3], process.argv[4]);
     else if (cmd === 'snchannel') await snChannel(process.argv[3]);
     else if (cmd === 'groupmessages') await groupMessages(process.argv[3]);

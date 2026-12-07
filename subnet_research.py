@@ -693,9 +693,77 @@ def src_income(sn):
             "half_late": round(sum(s["pb"] for s in series[len(series)//2:]), 2),
         }
 
-    out["ok"] = bool(out.get("owner_tao_day") or out.get("ob") or out.get("protocol_buy"))
+    out["ok"] = bool(out.get("owner_tao") or out.get("ob") or out.get("protocol_buy"))
     if not out["ok"]:
         out["err"] = "页面可访问但未解析到收入/回购字段"
+    # v1.30.45：三项链上开关/支付状态并入收入源（收入模块统一呈现）。
+    # 这是 taostats API 数据，不是 bittensor.ai 页面数据，取数失败不影响收入主流程。
+    out["chain_flags"] = src_chain_flags(sn)
+    return out
+
+
+def src_chain_flags(sn):
+    """排放开关 / Gamma 开关 / Gamma 支付（taostats 官方 API，收入模块用）。
+
+    数据源与口径：
+      /v1/subnets/pools   subnet_emission_enabled = 链上是否运行该子网 pool 侧 emission；
+                          false 时链上把 alpha_in/tao_in/excess_tao 的链上买入视为 0；
+                          null 表示该区块未记录（spec 411 前或历史行未回填），不等于「已关闭」。
+      /v1/subnets/pools   gamma_enabled = 是否允许铸造 Gamma；null = 该区块未记录。
+      /v1/gamma/subnets   gamma_minted/spent/outstanding、alpha_burned_for_gamma、
+                          mint_count/spend_count、gamma_emission_shares（机制2另算）。
+    金额单位 rao（1e-9），统一用 gamma_intel.g_rao 折算；不自己造数。
+    """
+    out = {"src": "taostats pools/gamma", "ok": False, "err": ""}
+    # 网络抖动重试：taostats API 偶发 5xx/超时，一次失败就写「未获取」会让报告
+    # 在无真实异常时丢失三项状态。最多 3 次，退避 1s/2s；失败仍如实标注。
+    pools, grows, last_err = [], [], ""
+    for attempt in range(3):
+        try:
+            import pipeline as P
+            import gamma_intel as G
+            cfg = getattr(P, "_CFG", None) or P.load_config()
+            pools, _ = G._api_all(cfg, "/v1/subnets/pools", {"netuid": sn})
+            try:
+                grows, _ = G._api_all(cfg, "/v1/gamma/subnets", {"netuid": sn})
+            except Exception:
+                grows = []
+            if pools or grows:
+                break
+            last_err = "taostats pools/gamma 未返回该子网"
+        except Exception as e:
+            last_err = str(e)[:160]
+        if attempt < 2:
+            time.sleep(1 + attempt)
+    try:
+        import gamma_intel as G
+        d = pools[0] if pools else {}
+        g = grows[0] if grows else {}
+        if not d and not g:
+            out["err"] = last_err or "taostats pools/gamma 未返回该子网"
+            return out
+        out.update({
+            "ok": bool(d or g),
+            # None 表示「链上未记录」，报告必须区分于 False（已关闭）
+            "emission_enabled": d.get("subnet_emission_enabled"),
+            "gamma_enabled": d.get("gamma_enabled") if d.get("gamma_enabled") is not None
+                             else g.get("gamma_enabled"),
+            "gamma_price": d.get("gamma_price") or g.get("gamma_price"),
+            "gamma_minted": G.g_rao(g.get("gamma_minted")),
+            "gamma_spent": G.g_rao(g.get("gamma_spent")),
+            "gamma_outstanding": G.g_rao(g.get("gamma_outstanding")),
+            "alpha_burned_for_gamma": G.g_rao(g.get("alpha_burned_for_gamma")),
+            "mint_count": int(g.get("mint_count") or 0),
+            "spend_count": int(g.get("spend_count") or 0),
+            "deposit_count": int(g.get("deposit_count") or 0),
+            "gamma_emission_shares": [
+                {"target_netuid": s.get("target_netuid"),
+                 "pct": round(G.share_pct(s.get("share")), 2)}
+                for s in (g.get("gamma_emission_shares") or [])
+            ],
+        })
+    except Exception as e:
+        out["err"] = str(e)[:160]
     return out
 
 
@@ -1100,15 +1168,52 @@ def gh_sentence(sm):
     return out
 
 
+def _gh_resolve_org_repo(org):
+    """组织页地址（github.com/orgs/<org>/repositories）→ 该组织最近更新的具体仓库。
+
+    v1.30.45：知识库里 SN105/SN118 登记的是组织页而非仓库页，旧代码正则误解析成
+    owner=orgs / repo=<org>，去抓不存在的 `github.com/orgs/<org>/commits`（空响应），
+    报告里就出现「翻页异常，内容未取到」。这里用**公开 REST API**（无需 token，
+    限额 60 次/小时，本脚本每次投研只调 1 次，远低于限额）解析成真实仓库。
+
+    选仓库规则：排除 fork，按 pushed_at 取最近更新的（活跃主仓库）。
+    失败返回 None，由调用方如实报「组织页无法解析」。
+    """
+    ok, raw = fetch("https://api.github.com/orgs/%s/repos?sort=updated&per_page=10" % org,
+                    timeout=15, retries=1)
+    if not ok:
+        return None
+    try:
+        rows = json.loads(raw)
+        if not isinstance(rows, list) or not rows:
+            return None
+        rows = [r for r in rows if not r.get("fork")] or rows
+        rows.sort(key=lambda r: r.get("pushed_at") or "", reverse=True)
+        fn = str(rows[0].get("full_name") or "")
+        return fn if re.match(r"^[^/]+/[^/]+$", fn) else None
+    except Exception:
+        return None
+
+
 def src_github(meta, days=14):
-    """GitHub releases + commits（Atom 源，无需 token）。"""
+    """GitHub releases + commits（HTML 内嵌 JSON + Atom，无需 token）。"""
     gh = meta.get("github") or ""
     m = re.search(r"github\.com/([^/]+)/([^/?#]+)", gh)
     if not m:
         return {"src": "GitHub", "ok": False, "err": "知识库无仓库地址"}
     owner, repo = m.group(1), re.sub(r"\.git$", "", m.group(2))
+    org_note = ""
+    # v1.30.45：组织页（github.com/orgs/<org>/...）自动解析成最近更新的具体仓库
+    if owner == "orgs":
+        resolved = _gh_resolve_org_repo(repo)
+        if not resolved:
+            return {"src": "GitHub", "ok": False,
+                    "err": "组织页 %s 无法解析出具体仓库（可把知识库地址改用具体仓库页）" % repo}
+        owner, repo = resolved.split("/", 1)
+        org_note = "（知识库登记为组织页，自动定位到最近更新的 %s）" % resolved
     out = {"src": "GitHub", "ok": True, "repo": "%s/%s" % (owner, repo),
-           "releases": [], "commits": [], "summary": None, "err": ""}
+           "releases": [], "commits": [], "summary": None, "err": "",
+           "org_note": org_note}
     ok, x = fetch("https://github.com/%s/%s/releases.atom" % (owner, repo),
                   timeout=15, retries=1)
     if ok:
@@ -2305,6 +2410,11 @@ def tidy_github_line(digest, gh_sum=None, log=print):
             continue
         s = ln
         # ① 删掉英文残留片段（保留仓库名 a/b 形式与子网名）
+        # v1.30.45：先保护 `<font color="red">` 标红标签——`font color` 是两个连续英文单词，
+        # 会被下面的 _EN_CHUNK 当英文残留删成 `<="red">`（实测 SN118 GitHub 行标红后暴露）。
+        _FO, _FC = "§FOPEN§", "§FCLOSE§"
+        s2 = s.replace('<font color="red">', _FO).replace("</font>", _FC)
+
         def _kill_en(m):
             seg = m.group(0)
             if "/" in seg and len(seg.split()) == 1:
@@ -2312,12 +2422,13 @@ def tidy_github_line(digest, gh_sum=None, log=print):
             if re.match(r"^[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*$", seg) and len(seg.split()) <= 3:
                 return seg                       # 人名形态，保留
             return ""
-        if _EN_NOISE.search(s) or len(_EN_CHUNK.findall(s)) >= 1:
-            s2 = _EN_NOISE.sub("", s)
+        if _EN_NOISE.search(s2) or len(_EN_CHUNK.findall(s2)) >= 1:
+            s2 = _EN_NOISE.sub("", s2)
             s2 = _EN_CHUNK.sub(_kill_en, s2)
             s2 = re.sub(r"[（(]\s*[)）]", "", s2)
             s2 = re.sub(r"\s{2,}", " ", s2).strip()
             s2 = re.sub(r"·\s*·", "·", s2)
+            s2 = s2.replace(_FO, '<font color="red">').replace(_FC, "</font>")
             if s2.rstrip(" ·，,、") != s.rstrip(" ·，,、"):
                 s = s2
                 fix_n += 1
@@ -2992,6 +3103,11 @@ def strip_unknown_numbers(digest, miss):
 
 
 # 报告里的来源标记 → collect() 里的源名
+# v1.30.46：三项链上开关/支付走 taostats **API**（chain_flags，并入收入源），
+# 与网页版 src_taostats 是两条独立取数链路。用独立标记 [taostats API]，
+# 且**不**放进 _MARK_OF —— 否则 src_taostats 网页抓取偶发失败时，audit_sources
+# 会把带 [taostats] 的三项状态行误判成「引用失败源」，交给模型改写成「未获取」
+# （实测 12-07 SN118：API 明明取到了 emission/gamma 全开，报告却写未获取）。
 _MARK_OF = {"[bittensor.ai]": "bittensor.ai", "[taostats]": "taostats", "[dtaoscan]": "dtaoscan",
             "[官网]": "官网", "[GitHub]": "GitHub", "[新闻]": "Google News", "[X]": "X",
             "[搜索]": "DuckDuckGo"}
@@ -3165,6 +3281,13 @@ _RESEARCH_PROMPT_TMPL = (
     "「营收/收入」让人误以为项目有真实商业收入，也**严禁**把两者相加。数据站只披露前者时，"
     "外部收入写「未获取（数据源不披露链外营收）」，照抄输入里的口径说明；"
     "群聊/新闻里有外部营收线索才单列并标 ⚠️未验证 + 来源，不得写成已核实金额。\n"
+    "- **必须写出排放 / gamma支付开关与支付（v1.30.46 硬性）**：照抄输入里"
+    "【排放与 Gamma 开关 / 支付】段，写成简洁两行——`- 排放：开 ｜ gamma支付：开 [taostats API]`"
+    "（每项只写 开/关/未记录，**未记录≠关**；排放关时补一行说明 pool 侧 emission 不计入）；"
+    "再一行 `- gamma支付明细：累计铸造/花费/未花 Γ、烧 alpha、笔数`（**照抄不换算**）。"
+    "数据源标记是 `[taostats API]`（不是 `[taostats]`），**即使网页版 taostats 抓取失败，"
+    "这两行也照写不误**——它们是独立的链上 API 数据。若标注未获取才写「未获取」，不得编造。"
+    "跨子网 emission 分配属机制2，单独列、不与 Gamma 花费混算。\n"
     "- **数字全部照抄**上面【与上次投研的收入对比】与【子网收入与回购】段，**不要自己换算或再算百分比**。\n"
     "- **和上次比有变化的项，必须用红色标出来**，写法：`<font color=\"red\">新值（+/-X%%）</font>`。"
     "例如：`- 链上排放收入：<font color=\"red\">160.59 τ/日（+10.8%%）</font>（上次 145.00）`。"
@@ -3731,6 +3854,8 @@ def income_block(inc, prev_snap=None, source_tag="[bittensor.ai]"):
     # `inc_txt, inc_snap = income_block(...)` 直接解包，返回单个字符串会 ValueError。
     if not isinstance(inc, dict) or not inc.get("ok"):
         return "", {}
+    # v1.30.45：排放开关 / Gamma 开关 / Gamma 支付并入收入模块（taostats 链上口径）。
+    cf = inc.get("chain_flags") or {}
     L = ["【子网收入与回购（链上/官方数据站口径，可直接引用）】"]
     # v1.30.44：收入必须区分「链上排放收入（emission）」与「外部收入（产品/服务真实营收）」——
     # 两者性质完全不同：前者是协议按 Submit/权重发放的补贴（不等于项目卖产品赚的钱），
@@ -3826,6 +3951,42 @@ def income_block(inc, prev_snap=None, source_tag="[bittensor.ai]"):
                     _fmt_num((em.get("7d") or {}).get("net_alpha"), 0),
                     _fmt_num((em.get("30d") or {}).get("net_alpha"), 0),
                     _fmt_num((em.get("30d") or {}).get("burned_alpha"), 0)))
+
+    # v1.30.46：排放开关 / Gamma 支付开关拆成两行简洁写法「排放：开 / gamma支付：开」。
+    # 来源标记用 [taostats API]（独立于网页版 [taostats]），避免 src_taostats 网页抓取
+    # 偶发失败时 audit_sources 把这两行误判成「引用失败源」而改写成「未获取」。
+    # three-state：True/False 明确开/关；None（链上未记录）写「未记录」不写成「关」。
+    L.append("\n【排放与 Gamma 开关 / 支付（taostats API 链上口径，报告必须逐项写出）】")
+
+    def _flag_word(v):
+        if v is True:
+            return "开"
+        if v is False:
+            return "关"
+        return "未记录"
+
+    if cf.get("ok"):
+        _es = _flag_word(cf.get("emission_enabled"))
+        _gs = _flag_word(cf.get("gamma_enabled"))
+        L.append("- 排放：%s ｜ gamma支付：%s [taostats API]" % (_es, _gs))
+        if cf.get("emission_enabled") is False:
+            L.append("  - 排放关的含义：链上把该子网 alpha_in/tao_in/excess_tao 的买入视为 0，pool 侧 emission 不计入")
+        if cf.get("emission_enabled") is None:
+            L.append("  - 排放「未记录」：该区块未存此开关（spec 411 前或无回填），不等于关闭")
+        L.append("- gamma支付明细：累计铸造 %s Γ、花费 %s Γ、未花 %s Γ；烧 alpha %s α；"
+                 "铸造 %s 笔 / 花费 %s 笔 / 存款 %s 个%s [taostats API]"
+                 % (_fmt_num(cf.get("gamma_minted"), 2), _fmt_num(cf.get("gamma_spent"), 2),
+                    _fmt_num(cf.get("gamma_outstanding"), 2),
+                    _fmt_num(cf.get("alpha_burned_for_gamma"), 2),
+                    cf.get("mint_count", 0), cf.get("spend_count", 0), cf.get("deposit_count", 0),
+                    ("；Gamma 价格 %s τ" % _fmt_num(cf["gamma_price"], 6))
+                    if cf.get("gamma_price") else ""))
+        for s in cf.get("gamma_emission_shares") or []:
+            L.append("  - 跨子网 emission 分配 → SN%s %s%%（机制2，与 Gamma 花费分开算）"
+                     % (s.get("target_netuid"), _fmt_num(s.get("pct"), 2)))
+    else:
+        L.append("- 排放：未获取 ｜ gamma支付：未获取（%s）——不得编造，如实写未获取 [taostats API]"
+                 % (cf.get("err") or "taostats 接口未返回"))
 
     # ---- 与上次投研的对比 ----
     if prev_snap:

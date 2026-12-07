@@ -8,9 +8,32 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.44** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.46** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
+
+---
+
+## v1.30.46 — 2026-12-07
+
+**修三项状态被误改成「未获取」+ 排放/Gamma 开关拆成简洁两行**
+
+- 事故：v1.30.45 上线后 SN118 报告里「三项状态」仍写成「排放开关与 Gamma 开关：[taostats] 未获取，无法核实」，而直测 `src_chain_flags(118)` 明明取到 emission/gamma 全开、铸造 2.06 Γ。
+- 根因：三项状态原来用 `[taostats]` 来源标记，被 `audit_sources()` 映射到**网页版** `src_taostats`。该轮 `src_taostats` 网页抓取偶发失败 → 所有带 `[taostats]` 的行被判「引用失败源」，交给 `rewrite_bad_sources()` 改写成「未获取」。但三项状态走的是 **taostats API**（并入收入源 chain_flags，成功），与网页抓取是两条独立链路——**不是获取方法不对，是来源标记串了**。
+- 修复：① 三项状态来源标记改为独立的 `[taostats API]`，**不**加入 `_MARK_OF`，`audit_sources()` 永不误判；提示词明确「即使网页版 taostats 抓取失败，这两行也照写」。② 按用户要求把显示拆成简洁两行：`- 排放：开/关 ｜ gamma支付：开/关 [taostats API]` + `- gamma支付明细：...`；三态 True/False/None → 开/关/未记录（**未记录≠关**），排放关补一行含义说明。③ 加重试（网络抖动 3 次）避免偶发失败。
+- 回归 `test_gamma_flags_v13045.py`（37/37，核心新增：`[taostats API]` 不在 `_MARK_OF`、网页失败时 API 标记行不被 audit 误判、两行格式、三态），全量 50 测试文件通过。规则文档 v1.53，README/CHANGELOG 同步。
+
+---
+
+## v1.30.45 — 2026-12-07
+
+**收入模块新增排放开关 / Gamma 开关 / Gamma 支付 + 修 GitHub 组织页「翻页异常」**
+
+- 新增（用户要求）：子网重要事件跟踪报告「💰 收入与回购」段逐项写出三项链上状态——①**排放开关**（SubnetEmissionEnabled：开启/关闭/未记录；未记录≠关闭，关闭要说明 pool 侧 emission 不计入）；②**Gamma 开关**（gamma_enabled：已开启/未开启/未记录）；③**Gamma 支付情况**（累计铸造/花费/未花 Γ、烧 alpha、铸造/花费/存款笔数、Gamma 价格）。
+- 数据源：`subnet_research.src_chain_flags()` 走 taostats 官方 API `/v1/subnets/pools`（subnet_emission_enabled / gamma_enabled）+ `/v1/gamma/subnets`（铸造/花费/未花/烧 alpha/笔数/emission 分配），rao 按 gamma_intel 统一折算；三态 None（链上未记录）与 False（明确关闭）严格区分；跨子网 emission 分配标为机制 2 单列、不与 Gamma 花费混算。并入 `src_income()['chain_flags']`，`income_block()` 输出、`research_prompt()` 要求逐项写出；无数据如实写「未获取」，不编造。
+- 修 GitHub「翻页异常」（用户问是否需要 token——**不需要**，抓取走公开 HTML+Atom，无 REST 限额问题）：真因是知识库里 SN105/SN118 登记的是**组织页** `github.com/orgs/<org>/repositories`，旧正则误解析成 `owner=orgs / repo=<org>`，去抓不存在的 `github.com/orgs/<org>/commits`（空响应），报告写「近 30 天提交次数未取到（翻页异常）」。新增 `_gh_resolve_org_repo()`：组织页用公开 REST API（无需 token，60 次/小时，每次投研仅 1 次调用）取最近更新的非 fork 仓库——SN118 定位到 `ditto-assistant/ditto-app`（实测抓到 102 条提交、摘要正常）。
+- 顺带修：GitHub 行标红标签被英文残留清洗破坏——`<font color="red">` 里 `font color` 是两个连续英文单词，被 `_EN_CHUNK` 删成 `<="red">`；`tidy_github_line()` 清洗前用占位符保护标红标签，回归 +3 项。
+- 回归 `test_gamma_flags_v13045.py`（33/33，覆盖三态/折算/未获取/提示词/组织页解析/标红保护），全量 50 测试文件通过。规则文档 v1.52，README/CHANGELOG 同步。
 
 ---
 

@@ -8,9 +8,20 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.46** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.47** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
+
+---
+
+## v1.30.47 — 2026-12-07
+
+**治理权挑战：新增「挑战成功后新 owner coldkey」+ 每笔锁仓标注永续/衰减**
+
+- 新增（用户要求）：`/挑战` 报告在挑战方 hotkey 下方增加一行「挑战成功后新 owner coldkey（hotkey 绑定）」——即该 hotkey 在链上 `SubtensorModule::Owner` 登记的 coldkey，易主生效后成为子网新 owner 的 coldkey。地址同样首尾各 4 位掩码 + taostats 可点链接。
+- 数据源与实现：taostats `POST /v1/rpc/http` 转发 `state_getStorage`，直接读链上 Owner storage map（key = Twox128("SubtensorModule")+Twox128("Owner")+Blake2_128Concat(hotkey 公钥)，value = SCALE 编码的 coldkey 32 字节公钥）。纯 Python 实现 xxhash64 + SS58 编解码，零新增依赖；JSON-RPC batch 一次查全部挑战 hotkey，失败/查不到留空、报告回退「未获取」，不影响主流程。实测 SN74 挑战 hotkey `5FxbnWf1…` 反查得新 owner coldkey `5EvkUSM…`，owner hotkey `5Dnffftu…` 反查得 `5D1VXee…`（与 `metrics.owner` 一致，交叉验证通过）。
+- 新增（用户要求）：联合锁仓明细每笔地址标注锁仓形式——`perpetual=true` 标「（永续）」、`false` 标「（衰减）」，不再只标永续、把衰减锁留白；单地址格式同样标注。报告术语行保留两类锁含义说明。
+- 回归 `test_challenge_owner_coldkey_v13047.py`（30/30，覆盖 SS58 往返、Owner key 结构、RPC batch 去重/失败兜底、collect 填充、衰减/永续标注、掩码链接不暴露完整地址），全量测试文件通过。README/CHANGELOG 同步。
 
 ---
 

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""链上治理权挑战（Conviction 所有权争夺）查询 v1.30.41
+"""链上治理权挑战（Conviction 所有权争夺）查询 v1.30.47
 
 机制（Bittensor Conviction / ownership enforcement）：
   挑战者把 alpha 锁到某个 hotkey，随时间累积 conviction；
@@ -13,6 +13,8 @@
   /v1/subnets/owners       当前 owner coldkey、previous_owner
   /v1/subnets/pools        alpha_out / subnet_protocol_alpha（门槛分母）
   /v1/subnets/metrics      owner_hotkey / registration_timestamp（满 1 年判定）
+  POST /v1/rpc/http        state_getStorage 读 SubtensorModule::Owner(hotkey) → coldkey，
+                           即「挑战 hotkey 绑定的 coldkey」，挑战易主后成为新 owner coldkey（v1.30.47）
 
 "实质挑战"筛选：
   1) 排除 is_owner_hotkey 的锁（owner 自己锁在自己 hotkey 上）
@@ -24,6 +26,9 @@
 地址展示（v1.30.37）：hotkey/coldkey 只显示首尾各 4 位，中间以省略号隐藏；
   完整地址放进 Markdown 链接 `https://taostats.io/account/<地址>`，飞书/TG 均可点击。
 
+锁仓形式（v1.30.47）：每个锁仓地址标注「永续」（perpetual=true，锁定量不衰减）或
+  「衰减」（perpetual=false，锁定量随时间解锁），报告不再只标永续、把衰减锁留白。
+
 预计达成时间（perpetual 锁为主时）：
   conviction 指数趋近 locked mass：c(t) = m − (m − c₀)·e^(−t/τ)
   τ = MaturityRate ≈ 311,622 区块 ≈ 43.3 天（12 秒/块）
@@ -32,8 +37,11 @@
 """
 import collections
 import datetime
+import hashlib
+import json
 import math
 import re
+import urllib.request
 
 import pipeline as P
 import gamma_intel as G
@@ -81,6 +89,197 @@ def _addr_link(addr):
     if not s:
         return "未获取"
     return "[%s](%s)" % (_mask_addr(s), _ACCOUNT_URL % s)
+
+
+# ---------------------------------------------------------------------------
+# hotkey → owner coldkey（v1.30.47）
+# Bittensor 链上 SubtensorModule::Owner 是 StorageMap<AccountId, AccountId>：
+#   key = Twox128("SubtensorModule") + Twox128("Owner") + Blake2_128Concat(hotkey 公钥)
+#   value = SCALE 编码的 coldkey 公钥（32 字节裸公钥）
+# 用 taostats 的 POST /v1/rpc/http 代理 state_getStorage 读取，避免本地装 substrate 库。
+# 纯 Python 实现 xxhash64 + SS58 编解码，zero 依赖。
+# ---------------------------------------------------------------------------
+_B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+_U64MASK = (1 << 64) - 1
+_XX_P1 = 11400714785074694791
+_XX_P2 = 14029467366897019727
+_XX_P3 = 1609587929392839161
+_XX_P4 = 9650029242287828579
+_XX_P5 = 2870177450012600261
+_OWNER_KEY_PREFIX = None   # 延迟计算，避免 import 期开销
+
+
+def _xx_rotl(x, r):
+    return ((x << r) | (x >> (64 - r))) & _U64MASK
+
+
+def _xx_round(acc, inp):
+    acc = (acc + inp * _XX_P2) & _U64MASK
+    acc = _xx_rotl(acc, 31)
+    return (acc * _XX_P1) & _U64MASK
+
+
+def _xx_merge(acc, val):
+    val = _xx_round(0, val)
+    acc ^= val
+    return (acc * _XX_P1 + _XX_P4) & _U64MASK
+
+
+def _xxhash64(data, seed=0):
+    """标准 xxHash64（little-endian 读取字节），用于 Substrate Twox128 存储键。"""
+    n, i = len(data), 0
+    if n >= 32:
+        v1 = (seed + _XX_P1 + _XX_P2) & _U64MASK
+        v2 = (seed + _XX_P2) & _U64MASK
+        v3 = seed
+        v4 = (seed - _XX_P1) & _U64MASK
+        while i + 32 <= n:
+            v1 = _xx_round(v1, int.from_bytes(data[i:i + 8], "little")); i += 8
+            v2 = _xx_round(v2, int.from_bytes(data[i:i + 8], "little")); i += 8
+            v3 = _xx_round(v3, int.from_bytes(data[i:i + 8], "little")); i += 8
+            v4 = _xx_round(v4, int.from_bytes(data[i:i + 8], "little")); i += 8
+        h = (_xx_rotl(v1, 1) + _xx_rotl(v2, 7) + _xx_rotl(v3, 12) + _xx_rotl(v4, 18)) & _U64MASK
+        for v in (v1, v2, v3, v4):
+            h = _xx_merge(h, v)
+    else:
+        h = (seed + _XX_P5) & _U64MASK
+    h = (h + n) & _U64MASK
+    while i + 8 <= n:
+        h ^= _xx_round(0, int.from_bytes(data[i:i + 8], "little"))
+        h = (_xx_rotl(h, 27) * _XX_P1 + _XX_P4) & _U64MASK
+        i += 8
+    if i + 4 <= n:
+        h ^= (int.from_bytes(data[i:i + 4], "little") * _XX_P1) & _U64MASK
+        h = (_xx_rotl(h, 23) * _XX_P2 + _XX_P3) & _U64MASK
+        i += 4
+    while i < n:
+        h ^= (data[i] * _XX_P5) & _U64MASK
+        h = (_xx_rotl(h, 11) * _XX_P1) & _U64MASK
+        i += 1
+    h ^= h >> 33
+    h = (h * _XX_P2) & _U64MASK
+    h ^= h >> 29
+    h = (h * _XX_P3) & _U64MASK
+    h ^= h >> 32
+    return h
+
+
+def _twox128(data):
+    return _xxhash64(data, 0).to_bytes(8, "little") + _xxhash64(data, 1).to_bytes(8, "little")
+
+
+def _b58decode(s):
+    s = (s or "").strip()
+    if not s:
+        return b""
+    n = 0
+    for c in s:
+        try:
+            n = n * 58 + _B58_ALPHABET.index(c)
+        except ValueError:
+            return b""
+    lead = len(s) - len(s.lstrip("1"))
+    body = n.to_bytes((n.bit_length() + 7) // 8, "big") if n else b""
+    return b"\x00" * lead + body
+
+
+def _b58encode(raw):
+    n = int.from_bytes(raw, "big")
+    out = ""
+    while n:
+        n, r = divmod(n, 58)
+        out = _B58_ALPHABET[r] + out
+    lead = len(raw) - len(raw.lstrip(b"\x00"))
+    return "1" * lead + out
+
+
+def _ss58_encode(pubkey, prefix=42):
+    """裸 32 字节公钥 → SS58 地址（finney prefix=42）。"""
+    if len(pubkey) != 32:
+        return ""
+    pfx = prefix.to_bytes(1, "little") if prefix < 64 else (0x40 | prefix).to_bytes(1, "little") + (prefix >> 8).to_bytes(1, "little")
+    checksum = hashlib.blake2b(b"SS58PRE" + pfx + pubkey, digest_size=64).digest()[:2]
+    return _b58encode(pfx + pubkey + checksum)
+
+
+def _hotkey_pubkey(hotkey):
+    """SS58 地址 → 32 字节裸公钥（SS58 = 1 字节 prefix + 32 公钥 + 2 字节校验）。"""
+    raw = _b58decode(hotkey)
+    return raw[1:33] if len(raw) >= 34 else b""
+
+
+def _owner_storage_key(hotkey):
+    """SubtensorModule::Owner(hotkey) 的 storage key（hex，带 0x）。"""
+    global _OWNER_KEY_PREFIX
+    if _OWNER_KEY_PREFIX is None:
+        _OWNER_KEY_PREFIX = _twox128(b"SubtensorModule") + _twox128(b"Owner")
+    pub = _hotkey_pubkey(hotkey)
+    if not pub:
+        return ""
+    key = _OWNER_KEY_PREFIX + hashlib.blake2b(pub, digest_size=16).digest() + pub
+    return "0x" + key.hex()
+
+
+def _rpc_post(cfg, payload, log=None):
+    """POST /v1/rpc/http，走项目代理与 taostats key；fallback=False 防重复提交。"""
+    key = str((cfg or {}).get("taostats_api_key") or "").strip()
+    if not key:
+        raise RuntimeError("未配置 taostats_api_key，无法查询链上 Owner")
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        G.API_BASE + "/v1/rpc/http", data=body,
+        headers={"Authorization": key, "Accept": "application/json",
+                 "Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
+    )
+    P._CFG = cfg
+    raw = P.net_open(req, timeout=30, url=G.API_BASE + "/v1/rpc/http", fallback=False)
+    obj = json.loads(raw.decode("utf-8"))
+    if isinstance(obj, list):
+        return obj
+    return [obj]
+
+
+def resolve_owner_coldkeys(cfg, hotkeys, log=None):
+    """批量查 hotkey → 绑定 coldkey（链上 Owner storage）。返回 {hotkey: coldkey}。
+
+    用 JSON-RPC batch 一次请求全部；单个 hotkey 失败不影响其它。
+    """
+    result = {}
+    hks = list(dict.fromkeys([h for h in (hotkeys or []) if h]))
+    if not hks:
+        return result
+    payload = []
+    for i, hk in enumerate(hks, 1):
+        sk = _owner_storage_key(hk)
+        if not sk:
+            continue
+        payload.append({"jsonrpc": "2.0", "id": i, "method": "state_getStorage",
+                        "params": [sk]})
+    if not payload:
+        return result
+    try:
+        replies = _rpc_post(cfg, payload, log)
+    except Exception as e:
+        if log:
+            log("链上 Owner 查询失败：%s" % e)
+        return result
+    by_id = {}
+    for rep in replies:
+        if isinstance(rep, dict) and "id" in rep:
+            by_id[rep.get("id")] = rep
+    for i, hk in enumerate(hks, 1):
+        rep = by_id.get(i) or {}
+        val = rep.get("result")
+        if not val or not isinstance(val, str):
+            continue
+        try:
+            pub = bytes.fromhex(val[2:] if val.startswith("0x") else val)
+            ck = _ss58_encode(pub)
+            if ck:
+                result[hk] = ck
+        except (ValueError, TypeError):
+            continue
+    return result
 
 
 def _age_ok(registration_timestamp, log=None):
@@ -260,6 +459,9 @@ def collect(cfg, log=None):
             "netuid": int(nid),
             "challenger_hotkey": hot,
             "challenger_coldkey": main_cold,
+            # v1.30.47：挑战 hotkey 绑定的 coldkey = 挑战易主后的新 owner coldkey，
+            # 由链上 Owner storage 反查（下面批量填充），初值空
+            "challenger_owner_coldkey": "",
             "challenger_supporters": len(top["coldkeys"]),
             "challenger_ck_detail": ck_detail,
             "owner_hotkey": owner_hot,
@@ -275,6 +477,12 @@ def collect(cfg, log=None):
             "registration": reg[:10] if reg else "",
             "perpetual": bool(top["perp_conv"] >= top["conv"] * 0.5),
         })
+    # v1.30.47：批量反查每个挑战 hotkey 绑定的 coldkey（挑战成功后的新 owner coldkey）。
+    # 走链上 Owner storage（权威），失败/查不到时留空，报告回退为「未获取」，不影响主流程。
+    if out:
+        owner_map = resolve_owner_coldkeys(cfg, [it["challenger_hotkey"] for it in out], log)
+        for it in out:
+            it["challenger_owner_coldkey"] = owner_map.get(it["challenger_hotkey"], "")
     out.sort(key=lambda x: -x["ratio"])
     return out
 
@@ -331,21 +539,28 @@ def format_report(items, now=None):
                       "🔴 已达标" if it["ratio"] >= 1 else ("🟠 逼近" if it["ratio"] >= 0.5 else "🟡 观察"),
                       it["ratio"] * 100))
         lines.append("  挑战方 hotkey（联合锁仓目标）：%s" % _addr_link(it["challenger_hotkey"]))
+        # v1.30.47：hotkey 绑定的 coldkey = 易主后的新 owner coldkey（链上 Owner storage 反查）
+        lines.append("  挑战成功后新 owner coldkey（hotkey 绑定）：%s" %
+                     _addr_link(it.get("challenger_owner_coldkey") or ""))
         # v1.30.40：联合锁仓的地址逐个列出，每个一行，掩码+可点链接（细节少的老数据回退单行）
+        # v1.30.47：每笔锁仓标注形式——永续（锁定量不衰减）/ 衰减（随时间解锁）
         detail = it.get("challenger_ck_detail") or []
         if len(detail) > 1:
             lines.append("  以下 %d 个地址联合锁仓到该 hotkey（按锁仓量降序）：" % len(detail))
             for j, d in enumerate(detail[:_MAX_COALITION], 1):
-                lines.append("    %d. %s  锁仓 %s α / conv %s α%s" %
+                lines.append("    %d. %s  锁仓 %s α / conv %s α（%s）" %
                              (j, _addr_link(d["coldkey"]), _fmt(d["locked"]),
-                              _fmt(d["conv"]), "（永续）" if d.get("perpetual") else ""))
+                              _fmt(d["conv"]), _lock_kind(d)))
             if len(detail) > _MAX_COALITION:
                 lines.append("    （其余 %d 个地址省略）" % (len(detail) - _MAX_COALITION))
         else:
-            lines.append("  挑战方 coldkey：%s%s" %
+            lines.append("  挑战方 coldkey：%s%s%s" %
                          (_addr_link(it["challenger_coldkey"]),
                           "（%d 个地址联合锁仓）" % it["challenger_supporters"]
-                          if it["challenger_supporters"] > 1 else ""))
+                          if it["challenger_supporters"] > 1 else "",
+                          "（%s）" % _lock_kind(
+                              {"perpetual": any(ld.get("perpetual") for ld in detail)})
+                          if detail else ""))
         lines.append("  被挑战 owner：%s（hotkey %s）" %
                      (_addr_link(it["owner_coldkey"]), _addr_link(it["owner_hotkey"])))
         lines.append("  conviction：%s α / 门槛 %s α（eligible %s α）" %
@@ -366,6 +581,11 @@ def format_report(items, now=None):
     lines.append("⚠️ 预计时间为链上锁仓曲线外推，不代表必然易主；加仓/解锁/协议参数变更都会改变结果。")
     lines.append("详见 https://taostats.io/subnets/conviction")
     return "\n".join(lines)
+
+
+def _lock_kind(d):
+    """锁仓形式标注（v1.30.47）：永续（锁定量不衰减）/ 衰减（随时间解锁）。"""
+    return "永续" if d.get("perpetual") else "衰减"
 
 
 def _fmt(v):

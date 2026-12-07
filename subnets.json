@@ -1,5 +1,5 @@
 {
- "updated_at": "2026-11-30",
+ "updated_at": "2026-12-07",
  "source": "https://taostats.io/subnets",
  "subnets": {
   "0": {
@@ -10,7 +10,7 @@
    "github": "",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "1": {
@@ -21,7 +21,7 @@
    "github": "https://github.com/macrocosm-os/apex",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "2": {
@@ -32,7 +32,7 @@
    "github": "https://github.com/DaniLabsAI/subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "3": {
@@ -43,7 +43,7 @@
    "github": "https://github.com/unarbos/teutonic",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "4": {
@@ -54,7 +54,7 @@
    "github": "https://github.com/manifold-inc/targon",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "5": {
@@ -65,7 +65,7 @@
    "github": "https://github.com/hone-subnet-org/hone-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "6": {
@@ -76,7 +76,7 @@
    "github": "https://github.com/numinouslabs/numinous",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "7": {
@@ -84,10 +84,10 @@
    "desc": "Decentralized AI Trading Intelligence",
    "zh": "去中心化 AI 交易情报",
    "url": "https://tensorader.com",
-   "github": "https://github.com/entrius/allways",
+   "github": "https://github.com/Tensorader/subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": [
     "Allways"
    ]
@@ -100,7 +100,7 @@
    "github": "https://github.com/taoshidev/vanta-network",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "9": {
@@ -111,7 +111,7 @@
    "github": "https://github.com/macrocosm-os/iota",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "10": {
@@ -122,7 +122,7 @@
    "github": "https://github.com/Pareton-ai/pareton",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "11": {
@@ -133,19 +133,21 @@
    "github": "https://github.com/trajectoryRL/trajectoryRL",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "12": {
-   "name": "Compute Horde",
-   "desc": "Trusted compute for bittensor validators",
-   "zh": "为验证者提供可信计算",
-   "url": "https://computehorde.io",
+   "name": "Horde",
+   "desc": "Two products, one alpha. FactoryHorde (mechanism 1): AI software factories. ComputeHorde (mechanism 0): validation compute for other subnets.",
+   "zh": "AI软件工厂与其他子网验证算力",
+   "url": "https://horde-ecosystem.com",
    "github": "https://github.com/backend-developers-ltd/ComputeHorde/",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
-   "aliases": []
+   "last_seen": "2026-12-07",
+   "aliases": [
+    "Compute Horde"
+   ]
   },
   "13": {
    "name": "Data Universe",
@@ -155,7 +157,7 @@
    "github": "https://github.com/macrocosm-os/data-universe",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "14": {
@@ -166,7 +168,7 @@
    "github": "https://github.com/latent-to/cacheon",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "15": {
@@ -177,7 +179,7 @@
    "github": "https://github.com/ORO-AI/oro",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "16": {
@@ -188,7 +190,7 @@
    "github": "",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "17": {
@@ -199,7 +201,7 @@
    "github": "https://github.com/404-Repo/404-gen-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "18": {
@@ -210,7 +212,7 @@
    "github": "https://github.com/Orpheus-AI/Zeus",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "19": {
@@ -221,7 +223,7 @@
    "github": "https://github.com/taostat/blockmachine/",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "20": {
@@ -232,7 +234,7 @@
    "github": "https://github.com/witnessvision/witness_subnet/",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "21": {
@@ -243,7 +245,7 @@
    "github": "https://github.com/ippcteam/SN21-adtao",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "22": {
@@ -254,7 +256,7 @@
    "github": "https://github.com/datura-ai/desearch",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "23": {
@@ -265,7 +267,7 @@
    "github": "https://github.com/TrishoolAI/trishool-phase2",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "24": {
@@ -276,7 +278,7 @@
    "github": "https://github.com/misscomputer/mscomputer-miner",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "25": {
@@ -287,7 +289,7 @@
    "github": "https://github.com/urfoundation/sn",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "26": {
@@ -298,7 +300,7 @@
    "github": "https://github.com/pocketerlily/pocket-tao",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": [
     "Perturb"
    ]
@@ -311,7 +313,7 @@
    "github": "https://github.com/Komms-protocol/komms-docs",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "28": {
@@ -322,7 +324,7 @@
    "github": "https://github.com/taostat/gm-miner",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "29": {
@@ -333,7 +335,7 @@
    "github": "https://github.com/coldint/hotfloat",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "30": {
@@ -344,7 +346,7 @@
    "github": "https://github.com/Endure-Network/endure-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "31": {
@@ -355,7 +357,7 @@
    "github": "https://github.com/rec4ll-main",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "32": {
@@ -366,7 +368,7 @@
    "github": "https://github.com/It-s-AI/llm-detection",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "33": {
@@ -377,7 +379,7 @@
    "github": "https://github.com/afterpartyai/bittensor-conversation-genome-project",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "34": {
@@ -388,7 +390,7 @@
    "github": "https://github.com/BitMind-AI/yugos",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "35": {
@@ -399,7 +401,7 @@
    "github": "https://github.com/telureo/ttedu-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": [
     "Unknown"
    ]
@@ -412,7 +414,7 @@
    "github": "https://github.com/weircompute/weir-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": [
     "Bittensor"
    ]
@@ -425,7 +427,7 @@
    "github": "https://github.com/Aurelius-Protocol/Aurelius-Protocol",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "38": {
@@ -436,7 +438,7 @@
    "github": "https://github.com/chronollm/sn38",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "39": {
@@ -447,7 +449,7 @@
    "github": "https://github.com/kokoahdotcom/kokoah-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": [
     "deprecated"
    ]
@@ -460,7 +462,7 @@
    "github": "https://github.com/RalphLabsAI/ralph",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "41": {
@@ -471,7 +473,7 @@
    "github": "https://github.com/corvxai/almanac",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "42": {
@@ -482,7 +484,7 @@
    "github": "https://github.com/cadmindai/cadmind-einstein",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": [
     "Unknown"
    ]
@@ -495,7 +497,7 @@
    "github": "https://github.com/GraphiteAI/Graphite-Subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "44": {
@@ -506,7 +508,7 @@
    "github": "https://github.com/score-technologies/turbovision",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "45": {
@@ -517,7 +519,7 @@
    "github": "https://github.com/Team-Rizzo/alpharidge-ai",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "46": {
@@ -528,7 +530,7 @@
    "github": "https://github.com/Subnet46/sn46-validator",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "47": {
@@ -539,7 +541,7 @@
    "github": "https://github.com/forgenet47/gpuforge",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": [
     "GPUForge"
    ]
@@ -552,7 +554,7 @@
    "github": "https://github.com/qbittensor-labs/quantum-compute",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "49": {
@@ -563,7 +565,7 @@
    "github": "https://github.com/nepher-ai/nepher-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "50": {
@@ -574,7 +576,7 @@
    "github": "https://github.com/mode-network/synth-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "51": {
@@ -585,7 +587,7 @@
    "github": "https://github.com/Datura-ai/lium-io",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "52": {
@@ -596,7 +598,7 @@
    "github": "https://github.com/tensorplex-labs/dojo",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "53": {
@@ -607,7 +609,7 @@
    "github": "https://github.com/hanlinai/engy",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "54": {
@@ -618,7 +620,7 @@
    "github": "https://github.com/yanez-compliance/MIID-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "55": {
@@ -629,18 +631,18 @@
    "github": "https://github.com/genomesio/subnet-niome",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "56": {
    "name": "Gradients",
    "desc": "Best AutoML plaftorm in the world",
    "zh": "自动化机器学习平台",
-   "url": "https://www.gradients.io/",
+   "url": "https://www.sn56.io",
    "github": "https://github.com/gradients-ai/G.O.D",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "57": {
@@ -651,7 +653,7 @@
    "github": "https://github.com/roa-network/roa-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": [
     "Unknown"
    ]
@@ -664,7 +666,7 @@
    "github": "https://github.com/robotensor/attune-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "59": {
@@ -675,7 +677,7 @@
    "github": "",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "60": {
@@ -686,7 +688,7 @@
    "github": "https://github.com/Bitsec-AI/sandbox",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "61": {
@@ -697,7 +699,7 @@
    "github": "https://github.com/RedTeamSubnet/RedTeam",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "62": {
@@ -708,7 +710,7 @@
    "github": "https://github.com/ridgesai/ridges",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "63": {
@@ -719,7 +721,7 @@
    "github": "https://github.com/qbittensor-labs/enigma",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "64": {
@@ -730,7 +732,7 @@
    "github": "https://github.com/chutesai/chutes",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "65": {
@@ -741,7 +743,7 @@
    "github": "https://github.com/taofu-labs/true-performance-network",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "66": {
@@ -752,7 +754,7 @@
    "github": "https://github.com/conjectures-io/conjectures-validator",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "67": {
@@ -763,7 +765,7 @@
    "github": "https://github.com/harnyx/harnyx",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "68": {
@@ -774,7 +776,7 @@
    "github": "https://github.com/metanova-labs/nova/",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "69": {
@@ -785,7 +787,7 @@
    "github": "https://github.com/HeraldMedia/herald",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "70": {
@@ -796,7 +798,7 @@
    "github": "https://github.com/fugal-ai/fugal-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": [
     "Unknown"
    ]
@@ -809,19 +811,21 @@
    "github": "https://github.com/leadpoet/leadpoet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "72": {
-   "name": "StreetVision by NATIX",
-   "desc": "Powered by NATIX’s Internet of Cameras, StreetVision is advancing autonomous driving, Physical AI, and map-making.",
-   "zh": "摄像头网络助力自动驾驶与制图",
-   "url": "https://www.natix.network/?utm_source=bittensor",
+   "name": "coldev",
+   "desc": "Collaborative development subnet",
+   "zh": "协作开发",
+   "url": "https://coldev.io",
    "github": "https://github.com/natixnetwork/streetvision-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
-   "aliases": []
+   "last_seen": "2026-12-07",
+   "aliases": [
+    "StreetVision by NATIX"
+   ]
   },
   "73": {
    "name": "Elenost",
@@ -831,7 +835,7 @@
    "github": "",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "74": {
@@ -842,7 +846,7 @@
    "github": "https://github.com/entrius/gittensor/tree/main",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "75": {
@@ -853,7 +857,7 @@
    "github": "https://github.com/thenervelab/thebrain",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "76": {
@@ -864,7 +868,7 @@
    "github": "https://github.com/heroncovelabs/ormas-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "77": {
@@ -875,20 +879,21 @@
    "github": "https://github.com/creativebuilds/sn77",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "78": {
-   "name": "Unknown",
-   "desc": "",
-   "zh": "未知",
-   "url": "https://www.umi.vision",
-   "github": "https://github.com/Umi-BitSign/umi",
+   "name": "Sentinel",
+   "desc": "Confidential MCP for AI agents. Miners run MCP servers inside Intel TDX enclaves; every answer carries a hardware attestation anyone can check.",
+   "zh": "可信执行环境中的保密MCP服务",
+   "url": "https://sentinelsubnet.com",
+   "github": "https://github.com/Ayoshiss/sentinel-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": [
-    "Umi"
+    "Umi",
+    "Unknown"
    ]
   },
   "79": {
@@ -899,7 +904,7 @@
    "github": "https://github.com/taos-im/sn-79",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "80": {
@@ -910,7 +915,7 @@
    "github": "https://github.com/openroboto-ai/openroboto-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "81": {
@@ -921,7 +926,7 @@
    "github": "https://github.com/reliquadotai/reliquary",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "82": {
@@ -932,7 +937,7 @@
    "github": "https://github.com/Vora-Inc/NOAH",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "83": {
@@ -943,19 +948,21 @@
    "github": "https://github.com/toptensor/CliqueAI",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "84": {
-   "name": "Unknown",
-   "desc": "",
-   "zh": "未知",
-   "url": "",
-   "github": "",
+   "name": "Soren",
+   "desc": "Soren is an audio AI platform to train and serve models that speak naturally, create music, and understand sound.",
+   "zh": "语音、音乐与声音理解模型训练服务",
+   "url": "https://sorenlabs.io",
+   "github": "https://github.com/sorenlabsio/soren",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
-   "aliases": []
+   "last_seen": "2026-12-07",
+   "aliases": [
+    "Unknown"
+   ]
   },
   "85": {
    "name": "Vidaio",
@@ -965,7 +972,7 @@
    "github": "https://github.com/vidaio-subnet/vidaio-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "86": {
@@ -976,7 +983,7 @@
    "github": "",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "87": {
@@ -987,7 +994,7 @@
    "github": "",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "88": {
@@ -998,7 +1005,7 @@
    "github": "https://github.com/mobiusfund/investing",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "89": {
@@ -1009,7 +1016,7 @@
    "github": "https://github.com/DeltaCompute24/InfiniteQuant-Subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "90": {
@@ -1020,7 +1027,7 @@
    "github": "https://github.com/KubeTEE-AI/kubetee-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "91": {
@@ -1031,7 +1038,7 @@
    "github": "https://github.com/TensorLink-AI/cascade",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "92": {
@@ -1042,7 +1049,7 @@
    "github": "https://github.com/reaxlabs/reax-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "93": {
@@ -1053,7 +1060,7 @@
    "github": "https://github.com/bitcast-network/bitcast",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "94": {
@@ -1064,7 +1071,7 @@
    "github": "https://github.com/cathedralai/cathedral-sandbox",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "95": {
@@ -1075,7 +1082,7 @@
    "github": "https://github.com/actual-computer/actual-subnet-95",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "96": {
@@ -1086,7 +1093,7 @@
    "github": "https://github.com/verathos-ai/verathos",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "97": {
@@ -1097,7 +1104,7 @@
    "github": "https://github.com/DendriteLabs/ingot",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "98": {
@@ -1108,7 +1115,7 @@
    "github": "https://github.com/neverplayalone/neverplayalone_subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "99": {
@@ -1119,7 +1126,7 @@
    "github": "https://github.com/AxOrganization/axonry",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": [
     "Thirty Spokes",
     "Unknown"
@@ -1133,7 +1140,7 @@
    "github": "https://github.com/CortexLM/cortex",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "101": {
@@ -1144,7 +1151,7 @@
    "github": "https://github.com/tag101-ai/tag101",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "102": {
@@ -1155,7 +1162,7 @@
    "github": "https://github.com/Connito-AI/Connito",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "103": {
@@ -1166,7 +1173,7 @@
    "github": "https://github.com/terza-labs/terza-miner",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "104": {
@@ -1177,7 +1184,7 @@
    "github": "https://github.com/taostatus/taostatus-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "105": {
@@ -1188,7 +1195,7 @@
    "github": "https://github.com/orgs/Beam-Network/repositories",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "106": {
@@ -1199,7 +1206,7 @@
    "github": "https://github.com/nodexo-ai/nodexo",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "107": {
@@ -1210,7 +1217,7 @@
    "github": "https://github.com/minos-protocol/minos_subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "108": {
@@ -1221,7 +1228,7 @@
    "github": "https://github.com/TatsuProject/ChipForge_SN108",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "109": {
@@ -1232,7 +1239,7 @@
    "github": "",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": [
     "Finsight"
    ]
@@ -1245,7 +1252,7 @@
    "github": "",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "111": {
@@ -1256,7 +1263,7 @@
    "github": "https://github.com/DeSciClaims/Claims",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "112": {
@@ -1267,7 +1274,7 @@
    "github": "",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "113": {
@@ -1278,22 +1285,23 @@
    "github": "https://github.com/elobrowser/subnet113",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": [
     "Unknown"
    ]
   },
   "114": {
-   "name": "Bitts",
+   "name": "bitts.io",
    "desc": "Agents owned by no one, open to everyone.",
    "zh": "无人拥有、人人可用的开放代理",
    "url": "https://bitts.io",
    "github": "https://github.com/DendriteHQ/SOMA",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": [
-    "SOMA"
+    "SOMA",
+    "Bitts"
    ]
   },
   "115": {
@@ -1304,7 +1312,7 @@
    "github": "https://github.com/moirai115/MoirAI",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "116": {
@@ -1315,7 +1323,7 @@
    "github": "https://github.com/carbonphysicsai/Carbon",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "117": {
@@ -1326,7 +1334,7 @@
    "github": "https://github.com/everyframe-studios/everyframe-miner",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "118": {
@@ -1337,7 +1345,7 @@
    "github": "https://github.com/orgs/ditto-assistant/repositories",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "119": {
@@ -1348,7 +1356,7 @@
    "github": "https://github.com/capabilityforge-next/capabilityforge",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "120": {
@@ -1359,7 +1367,7 @@
    "github": "https://github.com/AffineFoundation/affine",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "121": {
@@ -1370,7 +1378,7 @@
    "github": "https://github.com/sundae-bar/bittensor-subnet",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "122": {
@@ -1381,7 +1389,7 @@
    "github": "https://github.com/CookingTao",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "123": {
@@ -1392,7 +1400,7 @@
    "github": "https://github.com/Barbariandev/MANTIS",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "124": {
@@ -1403,7 +1411,7 @@
    "github": "https://github.com/swarm-subnet/swarm",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "125": {
@@ -1414,7 +1422,7 @@
    "github": "https://github.com/Barbariandev/refinery",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "126": {
@@ -1425,7 +1433,7 @@
    "github": "https://github.com/attelierai/attelierai_subnet/",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "127": {
@@ -1436,7 +1444,7 @@
    "github": "https://github.com/ooo-hq/zils",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": [
     "Astrid"
    ]
@@ -1449,7 +1457,7 @@
    "github": "https://github.com/byteleapai/byteleap-Miner",
    "status": "active",
    "first_seen": "2026-11-01",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "129": {
@@ -1460,7 +1468,7 @@
    "github": "https://github.com/microtensor-io/microtensor-subnet",
    "status": "active",
    "first_seen": "2026-11-30",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
    "aliases": []
   },
   "130": {
@@ -1471,7 +1479,51 @@
    "github": "",
    "status": "active",
    "first_seen": "2026-11-30",
-   "last_seen": "2026-11-30",
+   "last_seen": "2026-12-07",
+   "aliases": []
+  },
+  "131": {
+   "name": "Unidroid",
+   "desc": "Real and synthetic robotics datasets, plus rewarded challenges for post-training robot brains. Physical AI.",
+   "zh": "机器人数据集与后训练挑战",
+   "url": "https://unidroid.ai",
+   "github": "https://github.com/Unidroid-AI/unidroid-subnet",
+   "status": "active",
+   "first_seen": "2026-12-07",
+   "last_seen": "2026-12-07",
+   "aliases": []
+  },
+  "132": {
+   "name": "kitani",
+   "desc": "Uncensored language models for kitani.ai",
+   "zh": "无审查语言模型",
+   "url": "https://kitani.ai/",
+   "github": "https://github.com/kitani-inc/kitani-subnet",
+   "status": "active",
+   "first_seen": "2026-12-07",
+   "last_seen": "2026-12-07",
+   "aliases": []
+  },
+  "133": {
+   "name": "signet",
+   "desc": "Signet combines advanced AI and linguistic research to deliver translation with nuance, context, and clarity.",
+   "zh": "AI翻译",
+   "url": "https://signtech.ai/",
+   "github": "https://github.com/Signtech-Lab/signet-subnet",
+   "status": "active",
+   "first_seen": "2026-12-07",
+   "last_seen": "2026-12-07",
+   "aliases": []
+  },
+  "134": {
+   "name": "Unknown",
+   "desc": "",
+   "zh": "未知",
+   "url": "",
+   "github": "",
+   "status": "active",
+   "first_seen": "2026-12-07",
+   "last_seen": "2026-12-07",
    "aliases": []
   }
  },

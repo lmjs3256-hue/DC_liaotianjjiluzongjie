@@ -170,3 +170,18 @@
 - 业务变更：SN114 Bitts
 - 新增：SN129 Microtensor
 - 新增：SN130 Unknown
+
+## 2026-12-07
+- 改名：SN12 Horde（旧名：Compute Horde）
+- 业务变更：SN12 Horde
+- 改名：SN72 coldev（旧名：StreetVision by NATIX）
+- 业务变更：SN72 coldev
+- 改名：SN78 Sentinel（旧名：Unknown）
+- 业务变更：SN78 Sentinel
+- 改名：SN84 Soren（旧名：Unknown）
+- 业务变更：SN84 Soren
+- 改名：SN114 bitts.io（旧名：Bitts）
+- 新增：SN131 Unidroid
+- 新增：SN132 kitani
+- 新增：SN133 signet
+- 新增：SN134 Unknown

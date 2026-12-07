@@ -4,7 +4,7 @@
 > 用 AI 总结成一份手机端友好的中文日报 → 推送到 **飞书群** 和 **Telegram**。
 > 可以手动触发，也可以直接在 Telegram 里发一句话就让它干活。
 
-**当前版本：v1.30.43** ｜ 更新记录见 **[CHANGELOG.md](CHANGELOG.md)**
+**当前版本：v1.30.44** ｜ 更新记录见 **[CHANGELOG.md](CHANGELOG.md)**
 **当前模型：SN53 Engy / kimi-k3.1-pro（默认；SN28 SayGM 同为 kimi-k3.1-pro）** ｜ 换模型可用 `/模型`，见 [常见问题](#九常见问题排错)
 
 ## ✨ 核心特性

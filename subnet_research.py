@@ -3159,9 +3159,15 @@ _RESEARCH_PROMPT_TMPL = (
     "\n**💰 收入与回购**（用户明确要求必须有这一段；3-6 行，每行一条，格式 `- 项目：数值 · 变化说明`）\n"
     "- **必须回答三件事**：① 收入多少（所有者抽成比例 + 每日收入 τ）② 趋势如何（协议回购上升/下降/持平）"
     "③ 有没有回购、回购多少（协议回购 vs 所有者回购**分开写**，别混成一句）。\n"
+    "- **收入必须分两类写（v1.30.44 硬性，绝不能混）**：①「**链上排放收入**」= 所有者按 Owner Cut "
+    "拿到的 emission（协议补贴/通胀，**不等于项目卖产品赚的钱**）；②「**外部收入**」= 产品/服务向链外客户"
+    "收取的真实营收（订阅/API/合同/销售）。两类**各写一行、分开标注**；**严禁**把链上 emission 说成"
+    "「营收/收入」让人误以为项目有真实商业收入，也**严禁**把两者相加。数据站只披露前者时，"
+    "外部收入写「未获取（数据源不披露链外营收）」，照抄输入里的口径说明；"
+    "群聊/新闻里有外部营收线索才单列并标 ⚠️未验证 + 来源，不得写成已核实金额。\n"
     "- **数字全部照抄**上面【与上次投研的收入对比】与【子网收入与回购】段，**不要自己换算或再算百分比**。\n"
     "- **和上次比有变化的项，必须用红色标出来**，写法：`<font color=\"red\">新值（+/-X%%）</font>`。"
-    "例如：`- 所有者收入：<font color=\"red\">160.59 τ/日（+10.8%%）</font>（上次 145.00）`。"
+    "例如：`- 链上排放收入：<font color=\"red\">160.59 τ/日（+10.8%%）</font>（上次 145.00）`。"
     "**没变化的项不要标红**，也不要为了标红而编造变化。\n"
     "- 若输入里**没有**【与上次投研的收入对比】段（说明是首次投研，或本地无历史快照），"
     "就只写本次绝对值，并在末尾加一句「首次记录，下次投研起可对比变化」。\n"
@@ -3600,7 +3606,7 @@ _LAST_INC_SNAP = {}
 _RED_STRIP_RE = re.compile(r"<font[^>]*>(.*?)</font>", re.I | re.S)
 
 _INCOME_METRICS = (
-    (("owner_tao",), "所有者抽成收入", "τ/日", 2, 5.0),
+    (("owner_tao",), "链上排放收入（Owner Cut）", "τ/日", 2, 5.0),
     (("daily_tao",), "子网日分配总额", "τ/日", 2, 5.0),
     (("owner_cut_pct",), "所有者抽成比例", "%", 2, 0.0),
     (("protocol_buy", "sum"), "协议回购（30天累计）", "τ", 2, 10.0),
@@ -3726,8 +3732,18 @@ def income_block(inc, prev_snap=None, source_tag="[bittensor.ai]"):
     if not isinstance(inc, dict) or not inc.get("ok"):
         return "", {}
     L = ["【子网收入与回购（链上/官方数据站口径，可直接引用）】"]
-    L.append("口径说明：收入 = 所有者按 Owner Cut 抽到的 emission（页面按当日价折算成 TAO）；"
-             "回购分两种，**不要混为一谈**：①「协议回购」= 链上把多余 emission 的 TAO "
+    # v1.30.44：收入必须区分「链上排放收入（emission）」与「外部收入（产品/服务真实营收）」——
+    # 两者性质完全不同：前者是协议按 Submit/权重发放的补贴（不等于项目卖产品赚的钱），
+    # 后者才是商业模式的验证。数据站只披露前者，后者本期无权威源，必须如实标注未获取。
+    L.append("【收入口径硬区分（v1.30.44）】收入分两类，**报告必须分开写、绝不能混为一谈**："
+             "①「链上排放收入」= 协议按 Owner Cut 发给所有者的 emission（下面「链上排放收入」行的 τ/日），"
+             "这是协议补贴/通胀，**不是项目卖产品或服务赚的钱**；"
+             "②「外部收入」= 项目产品/服务向链外客户收取的真实营收（订阅/API/合同/销售等）。"
+             "本数据源（bittensor.ai / dtaoscan）**只披露链上排放收入，不含外部营收**，"
+             "故外部收入本期标注「未获取（数据源不披露）」，不得拿链上 emission 冒充外部营收，"
+             "也不得把两者相加。若群聊/社区/新闻里有外部营收线索，另按线索标注来源与 ⚠️未验证，"
+             "不能写成已核实金额。")
+    L.append("回购分两种，**不要混为一谈**：①「协议回购」= 链上把多余 emission 的 TAO "
              "从池子买入 alpha（推价，全子网通用机制）；"
              "②「所有者回购」= 子网团队用自己的 owner cut 买回 alpha 或销毁（团队主动行为）。")
 
@@ -3737,10 +3753,13 @@ def income_block(inc, prev_snap=None, source_tag="[bittensor.ai]"):
     if inc.get("owner_tao"):
         # α 折算是可选的（页面偶尔不给 alpha 口径），没有就整段省略，不要留「约 — α/日」
         _oa = inc.get("owner_alpha")
-        _line = "- 所有者收入（当前口径）：%s τ/日" % _fmt_num(inc["owner_tao"], 2)
+        # v1.30.44：明确标注这是「链上排放收入（协议补贴）」，不是产品营收
+        _line = "- 链上排放收入（Owner Cut emission，协议补贴非产品营收）：%s τ/日" % _fmt_num(inc["owner_tao"], 2)
         if _oa:
             _line += "（约 %s α/日）" % _fmt_num(_oa, 0)
         L.append(_line + " %s" % source_tag)
+        L.append("- 外部收入（产品/服务真实营收）：**未获取**——bittensor.ai/dtaoscan 只披露链上 emission，"
+                 "不披露链外客户营收；如群聊/新闻有线索须另标来源与 ⚠️未验证，不得用链上 emission 代替。")
     if inc.get("daily_tao"):
         # 三方占比缺数据时只写总额，不要写「矿工 ?% / 验证人 ?% / 所有者 ?%」
         _split = [("矿工", inc.get("miner_pct")), ("验证人", inc.get("validator_pct")),
@@ -4271,6 +4290,39 @@ def _sn_related_events(events, sn, sn_name, cfg=None, context=""):
     return hits
 
 
+# v1.30.44：LLM tool-call 协议残留闸门。2026-12-07 SN118「当日社区动态」被写成
+# 「我会先确认每条线索…|open|tools|sep||open|call tool="exec_command"…|close|message|sep|」——
+# kimi-k3.1-pro 偶发把 tool-call 协议 token 当正文吐出，现有逐行清洗里的 `[<>]` 去除
+# 反而把 `<|open|>` 洗成 `|open|` 帮它脱壳，污染行一路进报告。这里在**清洗前**检测原文。
+_LLM_TOOL_TOKEN_RE = re.compile(
+    r"<\|\s*(?:open|sep|close|im_start|im_end|start|end)\s*\|>"  # <|open|> 原生协议
+    r"|\|\s*(?:open|sep|close|call|message|tools?)\s*\|"         # 洗壳后的 |open|/|call|
+    r"|\bcall\s+tool\s*="                                         # call tool="..."
+    r"|\bargument\s+key\s*="                                       # argument key="..." type="..."
+    r"|\btool_calls?\b\s*[:=]"
+    r"|\bfunction_call\b",
+    re.I,
+)
+# 有效提炼行的核心特征：「转推/回复/表示 [@@对象]：」——来源括号可有可无
+# （模型偶尔漏写来源、name2plat 又查不到时重建行是 `const 表示：…`，不能误杀）。
+_PEOPLE_SUMMARY_ROW_RE = re.compile(r"(?:转推|回复|表示)\s*(?:@\S+)?\s*[:：]")
+# 模型自述/开场白（不是有效提炼行）
+_PEOPLE_META_LINE_RE = re.compile(
+    r"^\s*(?:我会|我将|我先|下面我|让我|好的|收到|首先|接下来|为了|根据报告|综上)"
+    r"|^\s*(?:我将|我会|让我).{0,40}(?:确认|梳理|提炼|分析|压缩|整理|生成|输出)"
+)
+
+
+def _people_summary_output_ok(out):
+    """提炼段整体是否可信：含 tool-call 协议残留/无有效提炼行则判失败（回退『本节从略』）。"""
+    if not out or not out.strip():
+        return False
+    if _LLM_TOOL_TOKEN_RE.search(out):
+        return False
+    # 至少有一行带「转推/回复/表示 + 冒号」的有效提炼格式，否则视为无有效提炼
+    return any(_PEOPLE_SUMMARY_ROW_RE.search(ln) for ln in out.splitlines())
+
+
 def _people_summary_block(payload, cfg, sn, meta, llm, log=print, max_chars=180,
                           context=""):
     """与当前 SN 相关的人物观点：按人提炼成短句（含 const 与其他相关发言人）。
@@ -4341,6 +4393,11 @@ def _people_summary_block(payload, cfg, sn, meta, llm, log=print, max_chars=180,
         return "", 0
     if not out or out.strip() in ("无", "无。", "无相关", "没有相关发言"):
         return "", 0
+    # v1.30.44：整段输出闸门——tool-call 协议残留/纯自述一律判提炼失败，
+    # 退回「自动提炼未成功，本节从略」，绝不把污染写进报告。
+    if not _people_summary_output_ok(out):
+        log("   ⚠️ 社区动态提炼输出含工具调用协议/非提炼正文，判失败并回退从略")
+        return "", 0
     kept = []
     # 兜底：把关键人物的原始账号名统一成显示名（被回复对象里模型可能写回 @const_reborn）
     key_alias = {}
@@ -4357,6 +4414,9 @@ def _people_summary_block(payload, cfg, sn, meta, llm, log=print, max_chars=180,
     for ln in out.splitlines():
         ln = re.sub(r"^\s*[-•*]\s*", "", ln).strip()
         ln = re.sub(r"https?://\S+", "", ln).strip()  # 兜底删链接
+        # v1.30.44 行级闸门：自述/开场白行、协议残留行一律丢弃（防整段闸门漏网的混合输出）
+        if not ln or _PEOPLE_META_LINE_RE.search(ln) or _LLM_TOOL_TOKEN_RE.search(ln):
+            continue
         # 兜底：模型可能把输入线索里的 `<cats>...</cats>` 当 XML 标签抄进来，
         # 先去掉闭合标签 `</x>`，再去掉裸尖括号。
         ln = re.sub(r"</[^>]+>", "", ln)
@@ -4383,7 +4443,10 @@ def _people_summary_block(payload, cfg, sn, meta, llm, log=print, max_chars=180,
                         break
             head_out = "%s(%s)" % (head, plat) if plat else head
             ln = head_out + ln[m.end(1):]
-        if ln and ln not in ("无", "无。") and len(kept) < 45:
+        # v1.30.44 收尾格式闸门：只收带「转推/回复/表示 + 冒号」的提炼行。
+        # 不匹配的行（自述残片/协议碎片/无格式的散句）一律丢弃，绝不进报告。
+        if (ln and ln not in ("无", "无。") and len(kept) < 45
+                and _PEOPLE_SUMMARY_ROW_RE.search(ln)):
             kept.append(ln)
     if not kept:
         return "", 0

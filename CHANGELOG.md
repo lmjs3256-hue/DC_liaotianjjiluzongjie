@@ -8,9 +8,21 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.43** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.44** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
+
+---
+
+## v1.30.44 — 2026-12-07
+
+**修 SN118「当日社区动态」工具调用污染 + 收入区分链上排放/外部收入**
+
+- 事故①：SN118 报告「📢 当日社区动态」写成「我会先确认每条线索…|open|tools|sep||open|call tool=…|close|message|sep|」——kimi-k3.1-pro 偶发把 tool-call 协议 token 当正文吐出，逐行清洗里的 `[<>]` 去除反而把 `<|open|>` 洗成 `|open|` 帮它脱壳，污染行一路进报告；整份报告正文闸门（五段骨架齐）拦不住这种**小节级**污染。
+- 修复①（`subnet_research._people_summary_block`）：清洗前加**整段闸门** `_people_summary_output_ok`（含 tool-call 协议残留/无可辨识提炼行 → 判失败，回退「本节从略」）+ **行级闸门**（自述/协议行丢弃，只收带「转推/回复/表示+冒号」的提炼行）。教训：整篇正文闸门不能替代小节级输出闸门；`[<>]` 去除会给 tool-call token 脱壳，检测必须放在清洗前。回归 `test_people_summary_gate_v13044.py`（25/25）。
+- 事故②：用户指出报告的「收入」把链上 emission（Owner Cut 协议补贴）与产品/服务真实营收混为一谈，容易误导成项目有真实商业收入。社区数据里也有「buybacks should be reported alongside customer receipts, emissions, funding sources」的同类口径。
+- 修复②（`income_block` + `RESEARCH_SYSTEM_PROMPT`）：收入明确分两类——①「链上排放收入」= Owner Cut emission（协议补贴/通胀，**非产品营收**）；②「外部收入」= 链外客户付费（订阅/API/合同/销售）。数据站只披露前者，外部收入如实写「未获取（数据源不披露链外营收）」，社区线索另标 ⚠️未验证；**严禁**把 emission 说成营收、严禁两者相加。对比指标展示名同步改「链上排放收入（Owner Cut）」。回归 `test_income_split_v13044.py`（15/15）。
+- 全量 48 测试文件通过。规则文档 v1.51，README/CHANGELOG 同步。
 
 ---
 

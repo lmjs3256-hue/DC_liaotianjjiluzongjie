@@ -1,6 +1,6 @@
 # Bittensor 子网对照表（自动生成，勿手改）
 
-> 来源：https://taostats.io/subnets 的链上子网身份（SubnetIdentitiesV2），最后更新：2026-11-30
+> 来源：https://taostats.io/subnets 的链上子网身份（SubnetIdentitiesV2），最后更新：2026-12-07
 > 只记录**当前**业务；描述缺失一律写「未知」。被注销的编号单独列在文末。
 
 | SN | 子网名 | 业务 |
@@ -17,7 +17,7 @@
 | 9 | iota | 流动训练 |
 | 10 | Pareton | AI 推理智能层 |
 | 11 | TrajectoryRL | 代理强化学习服务，优化代理轨迹 |
-| 12 | Compute Horde | 为验证者提供可信计算 |
+| 12 | Horde（旧名：Compute Horde） | AI软件工厂与其他子网验证算力 |
 | 13 | Data Universe | 抓取全球社交媒体数据 |
 | 14 | Cacheon | 优化内核竞赛，比拼模型推理速度 |
 | 15 | ORO | AI 商务代理 |
@@ -77,19 +77,19 @@
 | 69 | Herald | 通过公关公司激励主流媒体 |
 | 70 | Fugal（旧名：Unknown） | 未知 |
 | 71 | Leadpoet | 面向销售团队的意向驱动AI |
-| 72 | StreetVision by NATIX | 摄像头网络助力自动驾驶与制图 |
+| 72 | coldev（旧名：StreetVision by NATIX） | 协作开发 |
 | 73 | Elenost | 视觉AI能力评估 |
 | 74 | Gittensor | 自主软件开发 |
 | 75 | Hippius | 区块链云存储与虚拟机 |
 | 76 | Ormas | 按结果付费的编码任务平台 |
 | 77 | Liquidity | 为外部链上项目提供流动性 |
-| 78 | Unknown（旧名：Umi） | 未知 |
+| 78 | Sentinel（旧名：Umi、Unknown） | 可信执行环境中的保密MCP服务 |
 | 79 | MVTRX | dTAO交易所 |
 | 80 | OpenRoboto | 众包机器人模型与第一视角数据采集竞赛 |
 | 81 | Reliquary | 强化学习层 |
 | 82 | Noah | 未知 |
 | 83 | CliqueAI | AI 最大团问题求解网络 |
-| 84 | Unknown | 未知 |
+| 84 | Soren（旧名：Unknown） | 语音、音乐与声音理解模型训练服务 |
 | 85 | Vidaio | AI 视频处理 |
 | 86 | OnSale | 未知 |
 | 87 | Provenonce | 企业级代理工作流的可验证执行 |
@@ -119,7 +119,7 @@
 | 111 | Claims | 科学文献结构化声明-证据图谱 |
 | 112 | THOR | 开源机器人 |
 | 113 | Elo（旧名：Unknown） | 为 AI 代理打造的激励提速浏览器 |
-| 114 | Bitts（旧名：SOMA） | 无人拥有、人人可用的开放代理 |
+| 114 | bitts.io（旧名：SOMA、Bitts） | 无人拥有、人人可用的开放代理 |
 | 115 | MoirAI | 创作者 AIGC 生成工具 |
 | 116 | Carbon | 机器学习加速工程仿真 |
 | 117 | everyframe.studio | 逐帧视频精加工 |
@@ -136,3 +136,7 @@
 | 128 | ByteLeap | 云与区块链基础设施 |
 | 129 | Microtensor | 矿工微调可验证的低成本专用小模型 |
 | 130 | Unknown | 未知 |
+| 131 | Unidroid | 机器人数据集与后训练挑战 |
+| 132 | kitani | 无审查语言模型 |
+| 133 | signet | AI翻译 |
+| 134 | Unknown | 未知 |

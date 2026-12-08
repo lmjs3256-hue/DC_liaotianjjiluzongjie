@@ -15,7 +15,6 @@
   "deepseek_api_key": "PASTE_DEEPSEEK_API_KEY",
   "deepseek_base_url": "https://api.deepseek.com/v1",
   "deepseek_model": "deepseek-chat",
-  "deepseek_temperature": 0,
   "deepseek_max_tokens": 5000,
   "deepseek_timeout": 120,
   "deepseek_extra_params": {},

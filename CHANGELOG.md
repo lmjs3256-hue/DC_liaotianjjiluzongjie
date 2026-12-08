@@ -8,9 +8,21 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.47** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.48** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
+
+---
+
+## v1.30.48 — 2026-12-08
+
+**修日报失败：kimi-k3.1-pro 强制专用 temperature，传 0 被 400 拒**
+
+- 事故：12-08 12:49 日报流水线失败，卡在 `generate_digest` → `call_llm`，报 `kimi-k3.1-pro HTTP 400: invalid temperature: only 0.6 is allowed for this model`（随后实测同一模型又报 `only 1 is allowed`）——中转网关（engy.ai / saygm.com）给 kimi-k3.1-pro 强制模型专用温度，**不允许自定义**；旧代码 `call_llm` 无条件传 `temperature: 0`（历史上为「结论稳定」设的默认值），必被拒。
+- 根因确认：实测该模型**不传 temperature 正常**（两个端点都 OK、输出确定），传 0/0.6/1 中任何固定值都可能被拒，且约束值随网关上游变化，硬编码不可行。
+- 修复：`call_llm` ① 默认**不发送** temperature（走网关默认值）；② 仅当配置显式给 `deepseek_temperature` 才发送；③ 若显式值仍被 400「invalid temperature」拒，自动去掉该字段重试一次，**不消耗 tries 次数**（tries=1 也能恢复）；④ 其它 400（key 错误等）照旧直接抛出，不掩盖。
+- 验证：12-08 12:53 重跑日报成功并推送飞书+TG（resummarize 复用导出、1202→1090 字、人名核对通过）；回归 `test_temperature_fallback_v13048.py` 11/11（默认不传/显式传/两种约束值自动降级/非温度 400 不重试/extra_params 覆盖），全量测试通过。
+- 文档：README/config.example.json 的 `deepseek_temperature` 说明改为「默认不发送，由模型决定；仅显式配置才传」。
 
 ---
 

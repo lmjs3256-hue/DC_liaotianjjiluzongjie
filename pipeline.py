@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.47"
+__version__ = "1.30.48"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -2388,16 +2388,25 @@ def call_llm(cfg, text_block, system_prompt=None, tries=3, budget=None):
             {"role": "system", "content": system_prompt or SYSTEM_PROMPT},
             {"role": "user", "content": text_block},
         ],
-        "temperature": float(cfg.get("deepseek_temperature", 0)),
         "max_tokens": max_tokens,
     }
+    # v1.30.48：temperature 默认不再发送。
+    # 中转网关（engy.ai / saygm.com 的 kimi-k3.1-pro）会强制模型专用温度，
+    # 传任何自定义值都 400（实测同一模型不同时刻报「only 0.6」「only 1」），
+    # 不传则由网关用模型默认值——两个端点实测均正常且输出确定。
+    # 仅当用户显式配置 deepseek_temperature 时才发送；
+    # 若显式值仍被拒，下面 HTTPError 分支会自动去掉 temperature 重试。
+    if "deepseek_temperature" in cfg and cfg.get("deepseek_temperature") is not None:
+        payload["temperature"] = float(cfg["deepseek_temperature"])
     extra = cfg.get("deepseek_extra_params")
     if isinstance(extra, dict):
         payload.update(extra)
     body = json.dumps(payload).encode("utf-8")
+    temp_retried = False   # v1.30.48：温度被拒时去掉再试一次（确定性参数错误，无需等）
     last = None
     op = _opener_for(url)   # 国内 LLM 直连、其余走代理，避免被 Clash 节点 502
-    for i in range(tries):
+    i = 0
+    while i < tries:
         # 每次尝试的超时取 min(单次超时, 剩余总预算)：预算不够就别再开新的一轮，
         # 否则「最后一次重试」会把总耗时拖成单次超时的好几倍。
         eff_timeout = timeout
@@ -2442,16 +2451,27 @@ def call_llm(cfg, text_block, system_prompt=None, tries=3, budget=None):
             _upstream_glitch = ("upstream_400" in _low or "upstream_500" in _low
                                 or "server_error" in _low
                                 or ("invalid request" in _low and e.code == 400))
+            # v1.30.48：模型强制专用温度时，显式 temperature 会被 400 拒
+            # （「invalid temperature: only 0.6/1 is allowed」），去掉即可成功；
+            # 立即重试一次，不走 10s 退避，也不消耗额外尝试次数。
+            if (e.code == 400 and "invalid temperature" in _low
+                    and "temperature" in payload and not temp_retried):
+                temp_retried = True
+                payload.pop("temperature", None)
+                body = json.dumps(payload).encode("utf-8")
+                log("  ↳ %s 拒绝自定义 temperature，改走模型默认值重试" % model)
+                continue
             if 400 <= e.code < 500 and e.code != 429 and not _upstream_glitch:
                 raise RuntimeError(last)
         except Exception as e:
             last = "%s 调用失败：%s" % (model, e)
-        if i < tries - 1:
-            wait = 10 * (i + 1)
+        i += 1
+        if i < tries:
+            wait = 10 * i
             if deadline:
                 wait = max(1, min(wait, int(deadline - time.time())))
             log("  ↳ %s 第 %d/%d 次尝试失败（%s），%ds 后重试"
-                % (model, i + 1, tries, last, wait))
+                % (model, i, tries, last, wait))
             time.sleep(wait)
     raise RuntimeError(last or "LLM 调用未成功（时间预算用尽或全部尝试失败）")
 

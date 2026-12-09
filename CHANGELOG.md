@@ -8,11 +8,22 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.52** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.53** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
 
 ---
+
+## v1.30.53 — 2026-12-10
+
+**新增 RAO 频道导出与总结（规则同 price-talk，数据完全隔离）**
+
+- **背景**：用户给了 Discord 频道 `https://discord.com/channels/799672011265015819/1230665820859007039`（频道名 `0・rao・🏛`，频道 ID `1230665820859007039`），要求「增加 rao 频道记录导出并总结，总结规则与 price-talk 一样」。已用现有 Discord 账号实际验证可读该频道。
+- **实现**：`apply_channel(cfg, key)` 按频道切换取数配置；新增 CLI `--channel dtao|rao`（默认 dtao，旧用法零改动）。总结提示词 `SYSTEM_PROMPT` **规则一字不改**，只把开头频道名替换为当前频道；过滤、核对、压缩、推送、双端落盘全部复用同一套。`rao` 的导出 JSON（`rao_<日>.N.json`）、digest（`rao_<日>.digest.txt`）、状态文件（`_digest_state_rao.json`）、推送标题（`🤖 RAO 日报`）与 price-talk 完全隔离，不会覆盖/串用 `dtao_*` 与 `_digest_state.json`。
+- **TG 命令**：新增 `/rao`（别名 `/rao日报`、`/rao_daily`），支持 `/rao 昨日`、`/rao 2026-12-09`；HELP、键盘、BotFather 命令清单同步。
+- **边界**：`subnet_archive` 的来源行写死「Discord #price-talk / exports/dtao_*」，为避免把 rao 原话错标成 price-talk 污染投研，**rao 日报暂不自动写子网档案**（导出与总结照常落盘）。日志也写明了解除该限制的前提：先给档案加频道来源字段。
+- **顺带修复（主动排查发现）**：潜力观察落盘原本写死 `watchlist_<日>.txt` / `watchlist_all.md`，两频道同日跑会互相覆盖。现按频道隔离：rao 写 `watchlist_rao_<日>.txt` / `watchlist_rao_all.md`，dtao 文件名不变；`/watch rao [N]` 只读 rao，`/watch` 默认不再被 rao 污染。首次实跑已写入共用文件的 12-09 记录已迁到 rao 专属文件，原文件与累积文件已备份到 `exports/_watch_backup_20261210/`。
+- **回归**：新增 `test_rao_channel_v13053.py` 29/29；全量 57 测试文件通过（两个网络依赖较重的旧测试单独重跑也通过）。实测 12-09 rao 日报：导出 208 条、实质 165 条，飞书+TG 推送成功。
 
 ## v1.30.52 — 2026-12-09
 

@@ -1,4 +1,5 @@
 digest - 导出前一天并双推（可跟日期/多日）
+rao - RAO频道日报（/rao 昨日、/rao 日期；规则同 price-talk，数据独立）
 today - 导出并总结今天的聊天记录（00:00到现在）
 weekly - 生成本周周报
 community_today - 今日社区日报（dtt版，今日00:00→当前）
@@ -17,7 +18,7 @@ water - 水聊侧记（只挑闲聊，可跟日期/天数）
 research - 子网投研报告（/research 29，也可直接发 29）
 archive - 全量重建子网档案（换机器/补历史才用；日常导出自动建档）
 archive_list - 列出已建档子网（/archive_list 29 看单个）
-watch - 查看潜力观察/跨日热点(可跟天数, 如 /watch 7)
+watch - 查看潜力观察/跨日热点(可跟天数, 如 /watch 7；/watch rao 7 查RAO频道)
 repush - 补推已生成的日报(可跟日期与 tg/feishu)
 retry - 按反馈重总结/重做投研，或直接回答报告里的提问
 kb - 子网知识库周更状态（/kb update 立即校对）

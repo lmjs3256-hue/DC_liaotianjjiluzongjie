@@ -86,5 +86,19 @@
     "baobab": "iuac"
   },
   "taostats_api_key": "PASTE_TAOSTATS_API_KEY",
-  "gamma_api_base": "https://api.taostats.io"
+  "gamma_api_base": "https://api.taostats.io",
+  "channels": {
+    "dtao": {
+      "channel_id": "1341812134807343114",
+      "guild_name": "DTAO",
+      "channel_name": "price-talk",
+      "title": "🤖 DTAO price-talk 日报"
+    },
+    "rao": {
+      "channel_id": "1230665820859007039",
+      "guild_name": "RAO",
+      "channel_name": "rao",
+      "title": "🤖 RAO 日报"
+    }
+  }
 }

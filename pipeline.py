@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.52"
+__version__ = "1.30.53"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -438,6 +438,58 @@ def load_config():
         raise RuntimeError("找不到 config.json，请先复制 config.example.json 并填写密钥")
     with open(CONFIG_PATH, encoding="utf-8") as f:
         return json.load(f)
+
+
+# ----------------------------------------------------------------------------
+# 多频道支持（v1.30.53）：总结规则复用同一套，频道数据/状态/输出按 key 隔离。
+# 默认 key=dtao，文件名 dtao_*、状态 _digest_state.json、标题 DTAO price-talk 日报，
+# 与旧版完全一致；--channel rao 只覆盖取数与展示，不触碰 price-talk 的任何记录。
+# ----------------------------------------------------------------------------
+_CHANNEL_KEYS = ("dtao", "rao")
+
+
+def apply_channel(cfg, key=None):
+    """把 cfg 切换成指定频道；默认 dtao 保持顶层字段原样（向后兼容）。"""
+    key = str(key or cfg.get("channel_key") or "dtao").strip().lower()
+    if key in ("price-talk", "pricetalk", "dtao_server"):
+        key = "dtao"
+    if key not in _CHANNEL_KEYS:
+        raise RuntimeError("未知频道 key：%s（可用：%s）" % (key, "/".join(_CHANNEL_KEYS)))
+    cfg["_channel_key"] = key
+    chans = cfg.get("channels") or {}
+    if key == "dtao":
+        cfg["_channel_title"] = (chans.get("dtao") or {}).get("title") or "🤖 DTAO price-talk 日报"
+        return cfg
+    c = chans.get(key)
+    if not c:
+        raise RuntimeError("config.json 的 channels 里缺少「%s」配置" % key)
+    for f in ("channel_id", "channel_name", "guild_name"):
+        if c.get(f):
+            cfg[f] = c[f]
+    cfg["_channel_title"] = c.get("title") or ("🤖 %s 日报" % key.upper())
+    return cfg
+
+
+def channel_key(cfg=None):
+    return str((cfg or {}).get("_channel_key") or "dtao")
+
+
+def channel_title(cfg=None):
+    c = cfg or {}
+    return c.get("_channel_title") or "🤖 DTAO price-talk 日报"
+
+
+def _daily_system_prompt(cfg, suffix=""):
+    """日报提示词：规则一字不改，只把开头频道名换成当前频道（v1.30.53）。
+
+    SYSTEM_PROMPT 在后面定义；这里只在调用时读取，不存在初始化顺序问题。
+    """
+    sp = SYSTEM_PROMPT
+    if channel_key(cfg) != "dtao":
+        name = "%s - %s" % (cfg.get("guild_name") or "RAO", cfg.get("channel_name") or "rao")
+        sp = sp.replace("DTAO - price-talk", name)
+    return sp + suffix
+
 
 # ----------------------------------------------------------------------------
 # 0) 选择 Discord token：支持单 token 兼容 + 多 token 按日期轮换
@@ -3677,32 +3729,50 @@ def extract_watchlist(digest):
     return block.strip()
 
 
-def save_potential(day_label, block):
+def _watch_paths(cfg, day_label):
+    """潜力观察文件路径（v1.30.53：rao 与 dtao 分开，默认文件名不变）。"""
+    safe = re.sub(r"[^0-9A-Za-z_~-]", "_", day_label)
+    key = channel_key(cfg)
+    mid = "" if key == "dtao" else "%s_" % key
+    return ("watchlist_%s%s.txt" % (mid, safe), "watchlist_%sall.md" % mid)
+
+
+def _watch_files(cfg=None):
+    """某频道的潜力观察单日文件列表；dtao 必须排除其它频道前缀，避免串数据。"""
+    key = channel_key(cfg)
+    files = sorted(glob.glob(os.path.join(HERE, "exports", "watchlist_*.txt")))
+    if key == "dtao":
+        others = tuple("watchlist_%s_" % k for k in _CHANNEL_KEYS if k != "dtao")
+        files = [p for p in files if not os.path.basename(p).startswith(others)]
+    else:
+        files = [p for p in files if os.path.basename(p).startswith("watchlist_%s_" % key)]
+    return files
+
+
+def save_potential(day_label, block, cfg=None):
     """把潜力观察板块落盘（单日文件 + 累积文件），不推送。"""
     out_dir = os.path.join(HERE, "exports")
     os.makedirs(out_dir, exist_ok=True)
     block = (block or "").strip()
-    safe = re.sub(r"[^0-9A-Za-z_~-]", "_", day_label)
-    one = os.path.join(out_dir, "watchlist_%s.txt" % safe)
-    with open(one, "w", encoding="utf-8") as f:
+    one_name, all_name = _watch_paths(cfg, day_label)
+    with open(os.path.join(out_dir, one_name), "w", encoding="utf-8") as f:
         if block:
             f.write("【%s 潜力观察 · 近期可布局】\n%s\n" % (day_label, block))
         else:
             f.write("【%s】当日无明显催化\n" % day_label)
-    allp = os.path.join(out_dir, "watchlist_all.md")
-    with open(allp, "a", encoding="utf-8") as f:
+    with open(os.path.join(out_dir, all_name), "a", encoding="utf-8") as f:
         f.write("\n---\n### %s\n%s\n" % (day_label, block if block else "（无）"))
 
 
 def generate_potential(cfg, day_str, items):
     """单独生成潜力观察并落盘（不推送）。失败不影响日报主流程。"""
     if not items:
-        save_potential(day_str, "")
+        save_potential(day_str, "", cfg)
         return ""
     try:
         text_block = build_text_block(cfg.get("channel_name", "price-talk"), day_str, items, cfg=cfg)
         block = call_deepseek(cfg, text_block, system_prompt=POTENTIAL_PROMPT)
-        save_potential(day_str, block)
+        save_potential(day_str, block, cfg)
         log("潜力观察已单独生成并落盘（%s，不随日报推送）" % day_str)
         return block
     except Exception as e:
@@ -3710,26 +3780,25 @@ def generate_potential(cfg, day_str, items):
         return ""
 
 
-def save_watchlist(day_label, digest):
+def save_watchlist(day_label, digest, cfg=None):
     """把当日潜力观察落盘：单日文件 + 累积文件（跨日跟踪用）。"""
     out_dir = os.path.join(HERE, "exports")
     os.makedirs(out_dir, exist_ok=True)
     block = extract_watchlist(digest)
-    safe = re.sub(r"[^0-9A-Za-z_~-]", "_", day_label)
-    one = os.path.join(out_dir, "watchlist_%s.txt" % safe)
+    one_name, all_name = _watch_paths(cfg, day_label)
+    one = os.path.join(out_dir, one_name)
     with open(one, "w", encoding="utf-8") as f:
         if block:
             f.write("【%s 潜力观察 · 近期可布局】\n%s\n" % (day_label, block))
         else:
             f.write("【%s】未识别到潜力观察板块（可能当日无相关讨论）\n" % day_label)
-    allp = os.path.join(out_dir, "watchlist_all.md")
-    with open(allp, "a", encoding="utf-8") as f:
+    with open(os.path.join(out_dir, all_name), "a", encoding="utf-8") as f:
         f.write("\n---\n### %s\n%s\n" % (day_label, block if block else "（无）"))
 
 
-def watch_summary(n_days=None):
+def watch_summary(n_days=None, cfg=None):
     """跨日汇总潜力观察，返回 (热点统计头, 合并文本)。n_days=None 表示全部。"""
-    files = sorted(glob.glob(os.path.join(HERE, "exports", "watchlist_*.txt")))
+    files = _watch_files(cfg)
     if n_days:
         files = files[-n_days:]
     if not files:
@@ -3758,7 +3827,11 @@ def watch_summary(n_days=None):
 # 3.6) 每日导出节流（防止 Discord user token 被频繁滥用）
 # ----------------------------------------------------------------------------
 def _digest_state_path(cfg):
-    return os.path.join(HERE, cfg.get("output_dir", "exports"), "_digest_state.json")
+    # v1.30.53：rao 等新频道用独立状态文件，避免与 price-talk 的导出记录/节流/范围互相串。
+    # dtao 继续用老文件名，历史记录无缝兼容。
+    name = "_digest_state.json" if channel_key(cfg) == "dtao" \
+        else "_digest_state_%s.json" % channel_key(cfg)
+    return os.path.join(HERE, cfg.get("output_dir", "exports"), name)
 
 def _load_digest_state(cfg):
     try:
@@ -3798,12 +3871,14 @@ def _day_exports(cfg, day_str):
 
 
 def _is_dc_daily_title(title):
-    """标题是否为 DC（Discord）日报——只有它才允许读 _digest_state.json 的 range。
+    """标题是否为 Discord 频道日报——只有它才允许读对应频道的 state range。
 
     v1.30.1：社区/TG群/Gamma 日报标题同样含日期，若不做白名单会被推送层当成
     DC 日报，显示成 DC 当天的导出边界（如 10:44），与实际取数时刻不符。
+    v1.30.53：新增 rao 频道日报同样允许（它有自己的 state 文件，不会串到 price-talk）。
     """
-    return "DTAO price-talk 日报" in (title or "")
+    t = title or ""
+    return "DTAO price-talk 日报" in t or "RAO 日报" in t
 
 
 def bounds_range_text(bounds, unit=None):
@@ -3863,7 +3938,8 @@ def _day_range_text(cfg, title):
     return None
 
 def _export_json_path(cfg, day_str, seq):
-    return os.path.join(HERE, cfg.get("output_dir", "exports"), "dtao_%s.%d.json" % (day_str, seq))
+    return os.path.join(HERE, cfg.get("output_dir", "exports"),
+                        "%s_%s.%d.json" % (channel_key(cfg), day_str, seq))
 
 def _throttle_cfg(cfg):
     """节流参数：每日最多导出次数 + 两次导出最小间隔（小时），均可在 config.json 覆盖。"""
@@ -3905,8 +3981,8 @@ def _parse_ts(s, tz):
             return datetime.datetime.now(tz)
 
 def _day_str_of(path):
-    """从导出文件名里解析总结日（dtao_<日期>.N.json / 旧命名 dtao_<日期>.json）。"""
-    m = re.search(r"dtao_(\d{4}-\d{2}-\d{2})", os.path.basename(path or ""))
+    """从导出文件名里解析总结日（<频道key>_<日期>.N.json / 旧命名 dtao_<日期>.json）。"""
+    m = re.search(r"(?:dtao|rao)_(\d{4}-\d{2}-\d{2})", os.path.basename(path or ""))
     return m.group(1) if m else None
 
 
@@ -3961,14 +4037,15 @@ def merge_substantive(json_paths, exclude_ids=None):
 
 
 def _day_json_files(cfg, day_str):
-    """列出某天已有的全部导出 json（dtao_<日>.1.json / .2.json …，兼容旧命名 dtao_<日>.json）。"""
+    """列出某天、某频道已有的全部导出 json（<key>_<日>.1.json …，兼容旧命名 dtao_<日>.json）。"""
     out_dir = os.path.join(HERE, cfg.get("output_dir", "exports"))
+    prefix = channel_key(cfg)
     files = []
     for seq in (1, 2, 3, 4, 5):
-        p = os.path.join(out_dir, "dtao_%s.%d.json" % (day_str, seq))
+        p = os.path.join(out_dir, "%s_%s.%d.json" % (prefix, day_str, seq))
         if os.path.exists(p):
             files.append(p)
-    legacy = os.path.join(out_dir, "dtao_%s.json" % day_str)
+    legacy = os.path.join(out_dir, "%s_%s.json" % (prefix, day_str))
     if os.path.exists(legacy):
         files.append(legacy)
     return files
@@ -3990,7 +4067,7 @@ def _overlap_ids_from_prev_day(cfg, day_str, log_fn=None):
         return set()
     prev_ds = (d0 - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
     out_dir = os.path.join(HERE, cfg.get("output_dir", "exports"))
-    if not os.path.exists(os.path.join(out_dir, "dtao_%s.digest.txt" % prev_ds)):
+    if not os.path.exists(os.path.join(out_dir, "%s_%s.digest.txt" % (channel_key(cfg), prev_ds))):
         return set()
     ids = set()
     for jp in _day_json_files(cfg, prev_ds):
@@ -4464,9 +4541,9 @@ def run_one_day(cfg, after_dt, before_dt):
         # 背景：总结日之前 N 天（config.context_days，默认 2）的导出记录，帮模型接上跨天话题；
         # 加上当日提到的子网的本地档案摘要（名称/业务/此前投研结论）。两者都只作理解用。
         text_block = _build_full_text_block(cfg, channel_name, day_str, items)
-    sys_p = SYSTEM_PROMPT
+    sys_p = _daily_system_prompt(cfg)
     if action in ("resummarize", "merge"):
-        sys_p = SYSTEM_PROMPT + DEEPEN_HINT
+        sys_p = _daily_system_prompt(cfg, DEEPEN_HINT)
 
     profiles = compare_profiles(cfg) if items else []
     results = []      # [{"label": 展示名, "digest": 文本, "cfg": 该模型的配置副本}]
@@ -4547,7 +4624,7 @@ def run_one_day(cfg, after_dt, before_dt):
         else:
             log("%s✅ 投研交叉核对：未发现今日事实与历史投研结论的冲突" % tag)
 
-    base_title = "🤖 DTAO price-talk 日报 · %s" % day_str
+    base_title = "%s · %s" % (channel_title(cfg), day_str)
 
     # 3) 推送（对比模式：每个模型各推一条，标题带版本标签，方便对照）
     if cfg.get("push_enabled", True):
@@ -4567,14 +4644,15 @@ def run_one_day(cfg, after_dt, before_dt):
                 log("%sTelegram 推送异常：%s" % (("【%s】" % r["label"]) if r["label"] else "", e))
             # 落盘：对比模式按 A/B/C 分开存，第一版同时写「标准文件名」供 /repush 与预览使用
             try:
+                pfx = channel_key(cfg)
                 if r["label"]:
-                    with open(os.path.join(out_dir, "dtao_%s.digest.%s.txt" % (day_str, keys[i])), "w",
+                    with open(os.path.join(out_dir, "%s_%s.digest.%s.txt" % (pfx, day_str, keys[i])), "w",
                               encoding="utf-8") as f:
                         f.write(r["digest"])
                     with open(os.path.join(out_dir, "_last_digest_%s.txt" % keys[i]), "w", encoding="utf-8") as f:
                         f.write(r["digest"])
                 if i == 0:
-                    with open(os.path.join(out_dir, "dtao_%s.digest.txt" % day_str), "w", encoding="utf-8") as f:
+                    with open(os.path.join(out_dir, "%s_%s.digest.txt" % (pfx, day_str)), "w", encoding="utf-8") as f:
                         f.write(r["digest"])
                     with open(os.path.join(out_dir, "last_digest.txt"), "w", encoding="utf-8") as f:
                         f.write(r["digest"])
@@ -4595,7 +4673,10 @@ def run_one_day(cfg, after_dt, before_dt):
     # 3) 子网建档（自动，增量）：把本日导出里提到的子网写进各自档案。
     #    已建档的子网只做增量补充，新提到的子网自动建档 —— 无需任何 TG 指令。
     #    这里只对「今天这份导出涉及的文件」扫描，成本很低；失败绝不影响日报已推送的结果。
-    if items and cfg.get("archive_auto", True):
+    # v1.30.53：当前 subnet_archive 的档案来源行写死「Discord #price-talk / exports/dtao_*」，
+    # 新频道若也自动写入会把 rao 原话错标成 price-talk、污染投研引用。故只对 dtao 建档；
+    # rao 的导出与总结照常落盘，规则不变。要开放建档须先给档案加频道来源字段。
+    if items and cfg.get("archive_auto", True) and channel_key(cfg) == "dtao":
         try:
             import subnet_archive as SA
             todo = _day_json_files(cfg, day_str) if action.startswith("export") else list(sources)
@@ -5044,7 +5125,7 @@ def resummarize_with_feedback(cfg, day_str, feedback, targets=None):
     channel_name = cfg.get("channel_name", "price-talk")
     # 与日常总结走同一套背景（前几天聊天 + 聊到的子网档案），避免两条路径上下文不一致
     text_block = _build_full_text_block(cfg, channel_name, day_str, items)
-    sys_p = SYSTEM_PROMPT + (FEEDBACK_HINT % feedback)
+    sys_p = _daily_system_prompt(cfg, FEEDBACK_HINT % feedback)
     log("按用户反馈重总结（%s，%d 条消息）：%s" % (day_str, len(items), feedback[:80]))
     digest = sanitize_digest(call_deepseek(cfg, text_block, system_prompt=sys_p))
     if not _looks_like_daily_body(digest):
@@ -5081,7 +5162,7 @@ def resummarize_with_feedback(cfg, day_str, feedback, targets=None):
         or (1 if cfg.get("discord_token") else 0)
     digest = (digest or "").rstrip() + \
         "\n\n---\n令牌：-/%d · 次数：%d/%d（人工反馈重总结，未重新导出）" % (t_total, used, max_per_day)
-    title = "🤖 DTAO price-talk 日报 · %s（按反馈修订）" % day_str
+    title = "%s · %s（按反馈修订）" % (channel_title(cfg), day_str)
     want = [x.lower() for x in (targets or ["feishu", "tg"])]
     if cfg.get("push_enabled", True):
         if "feishu" in want:
@@ -5098,7 +5179,7 @@ def resummarize_with_feedback(cfg, day_str, feedback, targets=None):
         log("push_enabled=false，仅打印：\n" + digest)
 
     try:
-        with open(os.path.join(out_dir, "dtao_%s.digest.txt" % day_str), "w", encoding="utf-8") as f:
+        with open(os.path.join(out_dir, "%s_%s.digest.txt" % (channel_key(cfg), day_str)), "w", encoding="utf-8") as f:
             f.write(digest)
         with open(os.path.join(out_dir, "last_digest.txt"), "w", encoding="utf-8") as f:
             f.write(digest)
@@ -5189,9 +5270,9 @@ def _resolve_day_alias(ds, tz):
 
 
 def _latest_digest_date(cfg):
-    """扫描 exports/dtao_YYYY-MM-DD.digest.txt，返回最新日期；无则返回 None。"""
+    """扫描 exports/<频道key>_YYYY-MM-DD.digest.txt，返回最新日期；无则返回 None。"""
     out_dir = os.path.join(HERE, cfg.get("output_dir", "exports"))
-    files = glob.glob(os.path.join(out_dir, "dtao_*.digest.txt"))
+    files = glob.glob(os.path.join(out_dir, "%s_*.digest.txt" % channel_key(cfg)))
     dates = []
     for f in files:
         m = re.search(r"dtao_(\d{4}-\d{2}-\d{2})\.digest\.txt$", f)
@@ -5210,8 +5291,10 @@ def _daily_before_dt(day, now, tz):
 
 
 def main(args):
-    log("===== DTAO 流水线启动 v%s（半自动 / 手动触发）=====" % __version__)
     cfg = load_config()
+    apply_channel(cfg, getattr(args, "channel", None))
+    log("===== %s 流水线启动 v%s（半自动 / 手动触发）====="
+        % (channel_title(cfg), __version__))
     global _CFG
     _CFG = cfg
     tz = datetime.timezone(datetime.timedelta(hours=8))  # 默认东八区
@@ -5234,7 +5317,7 @@ def main(args):
         after_dt = yesterday.replace(hour=0, minute=0, second=0, microsecond=0)
         before_dt = _daily_before_dt(after_dt.date(), now, tz)
         run_one_day(cfg, after_dt, before_dt)
-    log("===== DTAO 流水线结束 =====")
+    log("===== %s 流水线结束 =====" % channel_title(cfg))
 
 
 def run_repush(cfg, day_str, targets):
@@ -5242,12 +5325,12 @@ def run_repush(cfg, day_str, targets):
     global _CFG
     _CFG = cfg
     out_dir = os.path.join(HERE, cfg.get("output_dir", "exports"))
-    digest_path = os.path.join(out_dir, "dtao_%s.digest.txt" % day_str)
+    digest_path = os.path.join(out_dir, "%s_%s.digest.txt" % (channel_key(cfg), day_str))
     if not os.path.exists(digest_path):
         raise RuntimeError("找不到 %s，无法补推。请先跑过该日的 daily 以生成 digest。" % digest_path)
     with open(digest_path, encoding="utf-8") as f:
         digest = f.read().strip()
-    title = "🤖 DTAO price-talk 日报 · %s" % day_str
+    title = "%s · %s" % (channel_title(cfg), day_str)
     if "feishu" in targets:
         try:
             push_feishu(cfg, title, digest)
@@ -5345,6 +5428,8 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="DTAO price-talk 半自动流水线")
     ap.add_argument("-V", "--version", action="version",
                     version="DTAO price-talk pipeline v%s" % __version__)
+    ap.add_argument("--channel", default="dtao", choices=_CHANNEL_KEYS,
+                    help="选频道：dtao（默认，price-talk）/ rao；两频道的导出与状态完全隔离")
     ap.add_argument("mode", nargs="?", default="daily",
                     choices=["daily", "weekly", "repush", "resummarize", "chat", "archive", "research", "research_qa", "wallet", "community", "community_confirm", "community_reconfirm", "tg_group", "gamma", "challenge", "emission"],
                     help="daily=导出并推送（可跟日期，省略则前一天）；weekly=周报；"
@@ -5376,11 +5461,11 @@ if __name__ == "__main__":
                 raise RuntimeError("repush 需要指定日期，例如：python pipeline.py repush 2026-10-23 tg")
             day = args.extra[0]
             if day in ("最新", "latest"):
-                day = _latest_digest_date(load_config())
+                day = _latest_digest_date(cfg)
                 if not day:
                     raise RuntimeError("没有可用的日报文件，请先跑 /digest 生成一次。")
             targets = [t for t in args.extra[1:] if t in ("feishu", "tg")] or ["feishu", "tg"]
-            run_repush(load_config(), day, targets)
+            run_repush(cfg, day, targets)
         elif args.mode == "resummarize":
             if len(args.extra) < 2:
                 raise RuntimeError(
@@ -5394,7 +5479,7 @@ if __name__ == "__main__":
             feedback = " ".join(rest).strip()
             if not feedback:
                 raise RuntimeError("反馈内容为空")
-            resummarize_with_feedback(load_config(), day, feedback, targets or None)
+            resummarize_with_feedback(cfg, day, feedback, targets or None)
         elif args.mode == "chat":
             cfg = load_config()
             tz = datetime.timezone(datetime.timedelta(hours=8))

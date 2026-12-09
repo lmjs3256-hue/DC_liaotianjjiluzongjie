@@ -4,11 +4,12 @@
 > 用 AI 总结成一份手机端友好的中文日报 → 推送到 **飞书群** 和 **Telegram**。
 > 可以手动触发，也可以直接在 Telegram 里发一句话就让它干活。
 
-**当前版本：v1.30.52** ｜ 更新记录见 **[CHANGELOG.md](CHANGELOG.md)**
+**当前版本：v1.30.53** ｜ 更新记录见 **[CHANGELOG.md](CHANGELOG.md)**
 **当前模型：SN53 Engy / kimi-k3.1-pro（默认；SN28 SayGM 同为 kimi-k3.1-pro）** ｜ 换模型可用 `/模型`，见 [常见问题](#九常见问题排错)
 
 ## ✨ 核心特性
 
+- 🏛 **RAO 频道日报（v1.30.53）**：TG 发 `/rao`（或 `/rao 昨日`、`/rao 2026-12-09`）导出并总结 Discord 频道 `0・rao・🏛`（ID `1230665820859007039`），**总结规则与 price-talk 完全相同**（同一套过滤、提示词、核对、压缩、双推），只是频道数据独立：导出 `rao_<日期>.N.json`、报告 `rao_<日期>.digest.txt`、状态 `_digest_state_rao.json`、标题「🤖 RAO 日报」，不会覆盖或串用 price-talk 的记录（潜力观察也独立存 `watchlist_rao_*`，用 `/watch rao 7` 查）。命令行等价写法：`python pipeline.py --channel rao daily`。**注意**：为避免把 rao 原话错标成 price-talk 污染投研，rao 日报暂不自动写子网档案。
 - 🔐 **TG 白名单 + 管理员授权（v1.30.28）**：机器人已切到**白名单模式**——只有管理员和白名单成员能触发任何指令，陌生人拉进群也发不动命令。管理员（配置 `config.tg_admin_ids`，当前为你自己的 TG ID）可在 TG 里直接管理权限：`/白名单 列表` 查看、`/白名单 添加 <TG数字ID|@用户名>` 开通、`/白名单 删除 <...>` 撤销、`/白名单 开启|关闭` 切换模式（`/wl` 同义）。**最省事的用法：回复对方的一条消息，直接发 `/白名单 添加` 或 `/白名单 删除`，bot 自动取对方 ID**。改完立刻生效，不用重启监听。白名单只控制「谁能下命令」，不影响日报数据范围——群消息日报仍只总结 dtt 后台已接入的 4 个群。
   - ⚠️ **@用户名 解析失败（v1.30.29）**：Telegram 的 `getChat(@用户名)` 只认公开频道/群组或机器人已收到过其消息的用户，普通群成员常报 `chat not found`——这不是白名单坏了。现在机器人会记住每条可见消息的 `@用户名→ID`，对方发过话后直接 `@用户名` 即可；仍失败时回执会给出三条做法（回复对方消息 / 让对方先私聊 bot / 用数字 ID）。**群里最稳的始终是「回复对方消息 + `/白名单 添加`」**。
 - ⚔️ **链上治理权挑战查询（v1.30.36 / v1.30.37 收紧）**：TG 发 `/挑战`（别名 `/治理挑战`、`/所有权`）查当前正在被挑战的子网，飞书+TG 双推。基于 Bittensor **Conviction 所有权强制转移**机制：子网注册满 1 年且单个 hotkey 的 conviction 超过 18% eligible alpha 时，下个 epoch 该 hotkey 成为新 owner。**只列锁仓总量已达 18% 门槛的子网**——锁总量够不到门槛的，再成熟也过不了线，不再占篇幅。列出**发起方 hotkey/coldkey**（含联合锁仓地址数）、**被挑战 owner**、conviction 进度与**预计易主时间**（按 43 天指数成熟曲线外推，未满 1 年则取较晚者）。**地址只显示首尾各 4 位、中间隐藏，点地址直达 taostats 详情页**（完整地址只放在链接 URL 里）。**联合锁仓地址逐行列出（v1.30.40 / v1.30.41 标明目标）**：多个地址投同一挑战 hotkey 时，明确标注「挑战方 hotkey（联合锁仓目标）」，每个 coldkey 单独一行、按锁仓量降序，附各自锁仓/conviction 与永续标记；单地址仍保持单行。报告抬头附**术语说明**：永续锁=锁定量冻结不衰减、conviction 持续增长至锁仓量（不可取回、可外推时间）；衰减锁=锁仓量随时间解锁、conviction 先升后降（无法外推）。**新增「挑战成功后新 owner coldkey」（v1.30.47）**：挑战 hotkey 在链上 `SubtensorModule::Owner` 登记的 coldkey，易主生效后即成为子网新 owner 的 coldkey，走 taostats `POST /v1/rpc/http` 的 `state_getStorage` 直读链上（纯 Python xxhash64+SS58 编解码、JSON-RPC batch，查不到回退「未获取」）；**每笔锁仓地址标注「（永续）/（衰减）」**（此前只标永续、衰减留白）。**被挑战 owner 取当前地址（v1.30.39）**：优先用 metrics 快照的 `owner`（coldkey swap 后已是新 owner），再退到 owners 变更历史里 block 最新的一条——避免把已换掉的旧 owner（如 SN74 的 `5HdKJJ…`）当成当前 owner。数据源为 taostats 官方 API（需 `config.taostats_api_key`）；`nopush` 只生成不推。预计时间为外推估算，不代表必然易主。
@@ -174,9 +175,13 @@ python pipeline.py
   "discord_tokens": [                               // 可选：多个号随机切换；数组里空串会被自动忽略，不会抽到空
     "账号A的token", "账号B的token"                  // 想几个就写几个（≥2 才有随机意义）；数组为空时回退到上面的 discord_token
   ],
-  "channel_id": "1341812134807343114",             // 频道 ID，一般不用改
+  "channel_id": "1341812134807343114",             // 频道 ID，一般不用改（默认 price-talk）
   "guild_name": "DTAO",
   "channel_name": "price-talk",
+  "channels": {                                    // v1.30.53 多频道：顶层三项仍是 dtao 默认；rao 配置见这里与 config.example.json
+    "dtao": { "channel_id": "1341812134807343114", "guild_name": "DTAO", "channel_name": "price-talk", "title": "🤖 DTAO price-talk 日报" },
+    "rao":  { "channel_id": "1230665820859007039", "guild_name": "RAO", "channel_name": "rao", "title": "🤖 RAO 日报" }
+  },
   "output_dir": "exports",
   "dce_backend": "api",                            // 导出后端：api(推荐)|local|docker
   "dce_exe": "C:/.../DiscordChatExporter.Cli.exe",  // 仅 local 后端需要：第2步放的那个 exe 路径
@@ -319,7 +324,7 @@ water - 水聊侧记（只挑闲聊，可跟日期/天数）
 research - 子网投研报告（/research 29，也可直接发 29）
 archive - 全量重建子网档案（换机器/补历史才用；日常导出自动建档）
 archive_list - 列出已建档子网（/archive_list 29 看单个）
-watch - 查看潜力观察/跨日热点(可跟天数, 如 /watch 7)
+watch - 查看潜力观察/跨日热点(可跟天数, 如 /watch 7；/watch rao 7 查RAO频道)
 repush - 补推已生成的日报(可跟日期与 tg/feishu)
 retry - 按反馈重总结，或重做刚出过的子网投研
 kb - 子网知识库周更状态（/kb update 立即校对）

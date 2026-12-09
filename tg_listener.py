@@ -18,7 +18,7 @@ TG 指令监听：在你的 Telegram 对话里发命令，直接触发 pipeline�
                                  （档案名不区分大小写，旧名 engy=sn53）；/模型 添加/删除 <名>
   /水聊（/water）                水聊侧记：只挑被日报过滤掉的闲聊，单独成一条
   /水聊 昨日 3                   指定日期 / 连续天数（只读已有导出，不重新导出）
-  /watch                       查看潜力观察（默认最新一天，可跟天数 /watch 7 或 /watch all；同步推飞书）
+  /watch                       查看潜力观察（默认最新一天，可跟天数 /watch 7 或 /watch all；/watch rao 7 查RAO频道；同步推飞书）
   /repush 2026-10-23           补推（飞书+TG）
   /repush 2026-10-23 tg        仅补推 TG
   /repush 2026-10-23 feishu    仅补推飞书
@@ -332,6 +332,7 @@ HELP = (
     "/digest 导出前一天并双推\n"
     "/digest 2026-10-23 导出指定日\n"
     "/digest 2026-10-22 2026-10-23 多日\n"
+    "/rao RAO频道日报（/rao 昨日、/rao 2026-12-09；规则同 price-talk，数据独立）\n"
     "/today 导出并总结今天的聊天记录（北京时间今天 00:00 到现在）\n"
     "/water 或 /水聊 水聊侧记（群里闲聊/梗/跑题，单独一条，不写投研）\n"
     "   /水聊 昨日 指定日期；/水聊 昨日 3 连续 3 天（只读已有导出，不重新导出）\n"
@@ -396,7 +397,7 @@ HELP = (
     "📚 /kb 子网知识库周更状态（排程/上次更新/待补跑）；/kb update 立即校对\n"
     "   （每周自动跑一次：拉链上身份核对子网名与业务，并同步到已建档案）\n"
     "━━ 其它 ━━\n"
-    "/watch 查看潜力观察(默认最新; /watch 7 近7天热点; /watch all 全部)\n"
+    "/watch 查看潜力观察(默认最新; /watch 7 近7天热点; /watch all 全部；/watch rao 7 查RAO频道)\n"
     "/repush 补推最近一次日报(无需日期)\n"
     "/repush 2026-10-23 补推指定日(飞书+TG)\n"
     "/repush 2026-10-23 tg 仅补推 TG\n"
@@ -760,6 +761,7 @@ _KEYBOARD = {
     "keyboard": [
         ["/digest 昨日", "/repush 最新"],
         ["/投研 29", "/档案"],
+        ["/rao 昨日", "/水聊 昨日"],
         ["/社区今日", "/社区昨日"],
         ["/tg群今日", "/群消息"],
         ["/gamma 列表", "/挑战"],
@@ -2168,6 +2170,11 @@ def handle(text, chat_id, from_id=None, msg=None):
         # 回执走后台线程，主流程立刻启动，用户马上看到「收到」
         send_async(chat_id, "☀️ 收到，正在导出并总结聊天记录，稍等…")
         run_pipeline(["daily"] + parts[1:], chat_id, quiet=True)
+    elif cmd in ("rao", "rao日报", "rao_daily"):
+        # RAO 频道日报（v1.30.53）：总结规则与 price-talk 完全相同，只换频道；
+        # 导出/状态/标题全隔离，不会覆盖或串用 price-talk 的记录。
+        send_async(chat_id, "🏛 收到，正在导出并总结 RAO 频道记录，稍等…")
+        run_pipeline(["daily", "--channel", "rao"] + parts[1:], chat_id, quiet=True)
     elif cmd in ("today", "jinri"):
         # 总结今天的聊天记录（北京时间今天 00:00 -> 现在）
         send_async(chat_id, "☀️ 收到，正在导出并总结今天的聊天记录，稍等…")
@@ -2430,28 +2437,35 @@ def handle(text, chat_id, from_id=None, msg=None):
             safe_send(chat_id, ch)
     elif cmd == "watch":
         n = None
-        if len(parts) > 1:
-            a = parts[1].lower()
+        rest = list(parts[1:])
+        wcfg, wname = P.load_config(), "DTAO"
+        # v1.30.53：/watch rao [N] 查 RAO 频道自己的潜力观察，不与 price-talk 串
+        if rest and rest[0].lower() in ("rao", "rao频道"):
+            wcfg = P.apply_channel(P.load_config(), "rao")
+            wname = "RAO"
+            rest = rest[1:]
+        if rest:
+            a = rest[0].lower()
             if a in ("all", "最新", "latest"):
                 n = None
             elif a.isdigit():
                 n = int(a)
         if n is None:
-            files = sorted(glob.glob(os.path.join(HERE, "exports", "watchlist_*.txt")))
+            files = P._watch_files(wcfg)
             if not files:
                 safe_send(chat_id, "（还没有潜力观察记录，先发 /digest 跑几天日报）")
                 return
             txt = open(files[-1], encoding="utf-8").read()
-            safe_send(chat_id, "📊 最新潜力观察\n" + _tg_bold(txt))
-            _feishu_watch(P._CFG, "📊 DTAO 潜力观察 · 最新", txt)
+            safe_send(chat_id, "📊 %s 最新潜力观察\n" % wname + _tg_bold(txt))
+            _feishu_watch(wcfg, "📊 %s 潜力观察 · 最新" % wname, txt)
         else:
-            head, merged = P.watch_summary(n)
+            head, merged = P.watch_summary(n, wcfg)
             full = _tg_bold(head + "\n\n" + merged)
             chunks = P.chunk_text(full, 3800)
             for i, ch in enumerate(chunks, 1):
                 safe_send(chat_id, (("【%d/%d】\n" % (i, len(chunks))) if len(chunks) > 1 else "") + ch)
             # 飞书：跨日汇总较长，只推「热点统计」核心信号（完整明细已在 TG）
-            _feishu_watch(P._CFG, "📊 DTAO 潜力观察 · 近%d天热点" % n, head)
+            _feishu_watch(wcfg, "📊 %s 潜力观察 · 近%d天热点" % (wname, n), head)
     elif cmd in ("retry", "fix", "resummarize", "重总结", "修正"):
         # /retry 反馈内容             -> 对最近一次日报重总结
         # /retry 2026-10-30 反馈内容  -> 对指定日期重总结

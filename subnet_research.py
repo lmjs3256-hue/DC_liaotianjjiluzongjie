@@ -3281,12 +3281,20 @@ _RESEARCH_PROMPT_TMPL = (
     "「营收/收入」让人误以为项目有真实商业收入，也**严禁**把两者相加。数据站只披露前者时，"
     "外部收入写「未获取（数据源不披露链外营收）」，照抄输入里的口径说明；"
     "群聊/新闻里有外部营收线索才单列并标 ⚠️未验证 + 来源，不得写成已核实金额。\n"
-    "- **必须写出排放 / gamma支付开关与支付（v1.30.46 硬性）**：照抄输入里"
-    "【排放与 Gamma 开关 / 支付】段，写成简洁两行——`- 排放：开 ｜ gamma支付：开 [taostats API]`"
+    "- **收入与回购段按三组顺序写、同类放一起（v1.30.49 硬性）**："
+    "①「排放」组（排放开关 + 三方排放比例 + 链上排放收入 + 净 emission）→"
+    "②「Gamma」组（gamma支付开关 + gamma支付明细 + 跨子网分配）→"
+    "③「外部收入与回购」组（外部收入未获取 + 协议回购 + 所有者回购）。"
+    "照抄输入里【① 排放】【② Gamma】【③ 外部收入与回购】三段，不得打乱顺序、不得拆散同类信息。\n"
+    "- **三方排放比例必须写（v1.30.49 硬性）**：照抄输入里「排放比例分配」行，"
+    "写清所有者/矿工/验证人各自占比（如 `所有者 18%% / 矿工 33%% / 验证人 49%%`），"
+    "页面未列的一方按输入如实写「未单列」，不得臆造 0%%。\n"
+    "- **排放 / gamma支付开关拆成两行分别写（v1.30.49 硬性）**："
+    "排放组写 `- 排放开关：开 [taostats API]`，Gamma 组写 `- gamma支付开关：开 [taostats API]`"
     "（每项只写 开/关/未记录，**未记录≠关**；排放关时补一行说明 pool 侧 emission 不计入）；"
-    "再一行 `- gamma支付明细：累计铸造/花费/未花 Γ、烧 alpha、笔数`（**照抄不换算**）。"
+    "Gamma 组再写一行 `- gamma支付明细：累计铸造/花费/未花 Γ、烧 alpha、笔数`（**照抄不换算**）。"
     "数据源标记是 `[taostats API]`（不是 `[taostats]`），**即使网页版 taostats 抓取失败，"
-    "这两行也照写不误**——它们是独立的链上 API 数据。若标注未获取才写「未获取」，不得编造。"
+    "这几行也照写不误**——它们是独立的链上 API 数据。若标注未获取才写「未获取」，不得编造。"
     "跨子网 emission 分配属机制2，单独列、不与 Gamma 花费混算。\n"
     "- **数字全部照抄**上面【与上次投研的收入对比】与【子网收入与回购】段，**不要自己换算或再算百分比**。\n"
     "- **和上次比有变化的项，必须用红色标出来**，写法：`<font color=\"red\">新值（+/-X%%）</font>`。"
@@ -3849,6 +3857,12 @@ def income_block(inc, prev_snap=None, source_tag="[bittensor.ai]"):
 
     模型拿到的必须是**已经算好的数字与变化**，而不是让它自己从
     30 天序列里做加减法 —— 数字硬校验（audit_numbers）只认输入里逐字存在的值。
+
+    v1.30.49：按用户要求把收入模块按「同类放一起」重排为三组——
+      ① 排放（开关 + 三方排放比例 + 排放收入 + 净 emission）；
+      ② Gamma（开关 + 支付明细 + 跨子网分配）；
+      ③ 外部收入与回购（外部收入 + 协议回购 + 所有者回购 + 销毁）。
+    排放开关与 gamma 支付开关**拆成两行**分别归属①/②组（不再合并成一行）。
     """
     # 注意：这个函数恒返回二元组 (文本, 快照)，早退也必须给全 —— 调用方是
     # `inc_txt, inc_snap = income_block(...)` 直接解包，返回单个字符串会 ValueError。
@@ -3856,6 +3870,14 @@ def income_block(inc, prev_snap=None, source_tag="[bittensor.ai]"):
         return "", {}
     # v1.30.45：排放开关 / Gamma 开关 / Gamma 支付并入收入模块（taostats 链上口径）。
     cf = inc.get("chain_flags") or {}
+
+    def _flag_word(v):
+        if v is True:
+            return "开"
+        if v is False:
+            return "关"
+        return "未记录"   # None（链上未记录）≠ 关
+
     L = ["【子网收入与回购（链上/官方数据站口径，可直接引用）】"]
     # v1.30.44：收入必须区分「链上排放收入（emission）」与「外部收入（产品/服务真实营收）」——
     # 两者性质完全不同：前者是协议按 Submit/权重发放的补贴（不等于项目卖产品赚的钱），
@@ -3868,9 +3890,47 @@ def income_block(inc, prev_snap=None, source_tag="[bittensor.ai]"):
              "故外部收入本期标注「未获取（数据源不披露）」，不得拿链上 emission 冒充外部营收，"
              "也不得把两者相加。若群聊/社区/新闻里有外部营收线索，另按线索标注来源与 ⚠️未验证，"
              "不能写成已核实金额。")
-    L.append("回购分两种，**不要混为一谈**：①「协议回购」= 链上把多余 emission 的 TAO "
-             "从池子买入 alpha（推价，全子网通用机制）；"
-             "②「所有者回购」= 子网团队用自己的 owner cut 买回 alpha 或销毁（团队主动行为）。")
+
+    # ================= ① 排放（链上 emission）=================
+    L.append("\n【① 排放（链上 emission）：开关 / 三方比例 / 排放收入】")
+    # 来源标记用 [taostats API]（独立于网页版 [taostats]），避免 src_taostats 网页抓取
+    # 偶发失败时 audit_sources 把这几行误判成「引用失败源」而改写成「未获取」。
+    if cf.get("ok"):
+        L.append("- 排放开关：%s [taostats API]" % _flag_word(cf.get("emission_enabled")))
+        if cf.get("emission_enabled") is False:
+            L.append("  - 排放关的含义：链上把该子网 alpha_in/tao_in/excess_tao 的买入视为 0，pool 侧 emission 不计入")
+        if cf.get("emission_enabled") is None:
+            L.append("  - 排放「未记录」：该区块未存此开关（spec 411 前或无回填），不等于关闭")
+    else:
+        L.append("- 排放开关：未获取（%s）——不得编造，如实写未获取 [taostats API]"
+                 % (cf.get("err") or "taostats 接口未返回"))
+
+    # v1.30.49：三方排放比例独立成行（用户要求「排放比例」归入排放组）。
+    # 顺序：所有者 → 矿工 → 验证人；页面未列的行（如 Owner Cut=0 的 SN50）如实标注，不臆造 0%。
+    _split = [("所有者", inc.get("owner_pct")), ("矿工", inc.get("miner_pct")),
+              ("验证人", inc.get("validator_pct"))]
+    _has = [(n, v) for n, v in _split if v not in (None, "", 0)]
+    if _has:
+        _sum = ""
+        if inc.get("daily_alpha"):
+            _sum += "每日分配 %s α" % _fmt_num(inc["daily_alpha"], 0)
+        if inc.get("daily_tao"):
+            _sum += (" ≈ " if _sum else "") + "%s τ/日" % _fmt_num(inc["daily_tao"], 2)
+        _line = "- 排放比例分配：%s" % " / ".join("%s %s%%" % (n, v) for n, v in _has)
+        if _sum:
+            _line += "（%s）" % _sum
+        L.append(_line + " %s" % source_tag)
+        for label, key in (("所有者", "owner"), ("矿工", "miner"), ("验证人", "validator")):
+            if inc.get(key + "_pct") in (None, "", 0):
+                continue
+            _seg = "  - %s：%s%%" % (label, inc.get(key + "_pct"))
+            if inc.get(key + "_alpha"):
+                _seg += " · %s α/日" % _fmt_num(inc[key + "_alpha"], 0)
+            if inc.get(key + "_tao"):
+                _seg += " ≈ %s τ/日" % _fmt_num(inc[key + "_tao"], 2)
+            L.append(_seg + " %s" % source_tag)
+    elif inc.get("daily_tao"):
+        L.append("- 排放比例分配：未获取（页面未列三方占比） %s" % source_tag)
 
     cut = inc.get("owner_cut_pct")
     if cut:
@@ -3883,21 +3943,43 @@ def income_block(inc, prev_snap=None, source_tag="[bittensor.ai]"):
         if _oa:
             _line += "（约 %s α/日）" % _fmt_num(_oa, 0)
         L.append(_line + " %s" % source_tag)
-        L.append("- 外部收入（产品/服务真实营收）：**未获取**——bittensor.ai/dtaoscan 只披露链上 emission，"
-                 "不披露链外客户营收；如群聊/新闻有线索须另标来源与 ⚠️未验证，不得用链上 emission 代替。")
-    if inc.get("daily_tao"):
-        # 三方占比缺数据时只写总额，不要写「矿工 ?% / 验证人 ?% / 所有者 ?%」
-        _split = [("矿工", inc.get("miner_pct")), ("验证人", inc.get("validator_pct")),
-                  ("所有者", inc.get("owner_pct"))]
-        _has = [(n, v) for n, v in _split if v not in (None, "", 0)]
-        _line = "- 子网每日分配总额：%s τ/日" % _fmt_num(inc["daily_tao"], 2)
-        if _has:
-            _line += "（%s）" % " / ".join("%s %s%%" % (n, v) for n, v in _has)
-        L.append(_line + " %s" % source_tag)
+    em = inc.get("emission") or {}
+    if em.get("24h"):
+        L.append("- 净 emission：24h %s α / 7d %s α / 30d %s α（其中销毁 %s α）"
+                 % (_fmt_num(em["24h"].get("net_alpha"), 0),
+                    _fmt_num((em.get("7d") or {}).get("net_alpha"), 0),
+                    _fmt_num((em.get("30d") or {}).get("net_alpha"), 0),
+                    _fmt_num((em.get("30d") or {}).get("burned_alpha"), 0)))
     if inc.get("rev_recycle"):
         L.append("- 站点「Revenue / Recycle」结论：%s（= 当日所有者 emission 抽成 ÷ 当日注册销毁 TAO）"
                  % inc["rev_recycle"])
 
+    # ================= ② Gamma（开关与支付）=================
+    L.append("\n【② Gamma（开关 / 支付 / 跨子网分配）】")
+    if cf.get("ok"):
+        L.append("- gamma支付开关：%s [taostats API]" % _flag_word(cf.get("gamma_enabled")))
+        L.append("- gamma支付明细：累计铸造 %s Γ、花费 %s Γ、未花 %s Γ；烧 alpha %s α；"
+                 "铸造 %s 笔 / 花费 %s 笔 / 存款 %s 个%s [taostats API]"
+                 % (_fmt_num(cf.get("gamma_minted"), 2), _fmt_num(cf.get("gamma_spent"), 2),
+                    _fmt_num(cf.get("gamma_outstanding"), 2),
+                    _fmt_num(cf.get("alpha_burned_for_gamma"), 2),
+                    cf.get("mint_count", 0), cf.get("spend_count", 0), cf.get("deposit_count", 0),
+                    ("；Gamma 价格 %s τ" % _fmt_num(cf["gamma_price"], 6))
+                    if cf.get("gamma_price") else ""))
+        for s in cf.get("gamma_emission_shares") or []:
+            L.append("  - 跨子网 emission 分配 → SN%s %s%%（机制2，与 Gamma 花费分开算）"
+                     % (s.get("target_netuid"), _fmt_num(s.get("pct"), 2)))
+    else:
+        L.append("- gamma支付开关：未获取 ｜ gamma支付明细：未获取（%s）——不得编造，如实写未获取 [taostats API]"
+                 % (cf.get("err") or "taostats 接口未返回"))
+
+    # ================= ③ 外部收入与回购 =================
+    L.append("\n【③ 外部收入与回购】")
+    L.append("- 外部收入（产品/服务真实营收）：**未获取**——bittensor.ai/dtaoscan 只披露链上 emission，"
+             "不披露链外客户营收；如群聊/新闻有线索须另标来源与 ⚠️未验证，不得用链上 emission 代替。")
+    L.append("回购分两种，**不要混为一谈**：①「协议回购」= 链上把多余 emission 的 TAO "
+             "从池子买入 alpha（推价，全子网通用机制）；"
+             "②「所有者回购」= 子网团队用自己的 owner cut 买回 alpha 或销毁（团队主动行为）。")
     pb = inc.get("protocol_buy") or {}
     if pb.get("days"):
         # 日期区间有就写，没有就省略括号（不要留「近 30 天， ~ 」这种空区间）
@@ -3943,50 +4025,6 @@ def income_block(inc, prev_snap=None, source_tag="[bittensor.ai]"):
             L.append(_line)
     if inc.get("burned_pct"):
         L.append("- 累计销毁占供应量：%s%%" % _fmt_num(inc["burned_pct"], 2))
-
-    em = inc.get("emission") or {}
-    if em.get("24h"):
-        L.append("- 净 emission：24h %s α / 7d %s α / 30d %s α（其中销毁 %s α）"
-                 % (_fmt_num(em["24h"].get("net_alpha"), 0),
-                    _fmt_num((em.get("7d") or {}).get("net_alpha"), 0),
-                    _fmt_num((em.get("30d") or {}).get("net_alpha"), 0),
-                    _fmt_num((em.get("30d") or {}).get("burned_alpha"), 0)))
-
-    # v1.30.46：排放开关 / Gamma 支付开关拆成两行简洁写法「排放：开 / gamma支付：开」。
-    # 来源标记用 [taostats API]（独立于网页版 [taostats]），避免 src_taostats 网页抓取
-    # 偶发失败时 audit_sources 把这两行误判成「引用失败源」而改写成「未获取」。
-    # three-state：True/False 明确开/关；None（链上未记录）写「未记录」不写成「关」。
-    L.append("\n【排放与 Gamma 开关 / 支付（taostats API 链上口径，报告必须逐项写出）】")
-
-    def _flag_word(v):
-        if v is True:
-            return "开"
-        if v is False:
-            return "关"
-        return "未记录"
-
-    if cf.get("ok"):
-        _es = _flag_word(cf.get("emission_enabled"))
-        _gs = _flag_word(cf.get("gamma_enabled"))
-        L.append("- 排放：%s ｜ gamma支付：%s [taostats API]" % (_es, _gs))
-        if cf.get("emission_enabled") is False:
-            L.append("  - 排放关的含义：链上把该子网 alpha_in/tao_in/excess_tao 的买入视为 0，pool 侧 emission 不计入")
-        if cf.get("emission_enabled") is None:
-            L.append("  - 排放「未记录」：该区块未存此开关（spec 411 前或无回填），不等于关闭")
-        L.append("- gamma支付明细：累计铸造 %s Γ、花费 %s Γ、未花 %s Γ；烧 alpha %s α；"
-                 "铸造 %s 笔 / 花费 %s 笔 / 存款 %s 个%s [taostats API]"
-                 % (_fmt_num(cf.get("gamma_minted"), 2), _fmt_num(cf.get("gamma_spent"), 2),
-                    _fmt_num(cf.get("gamma_outstanding"), 2),
-                    _fmt_num(cf.get("alpha_burned_for_gamma"), 2),
-                    cf.get("mint_count", 0), cf.get("spend_count", 0), cf.get("deposit_count", 0),
-                    ("；Gamma 价格 %s τ" % _fmt_num(cf["gamma_price"], 6))
-                    if cf.get("gamma_price") else ""))
-        for s in cf.get("gamma_emission_shares") or []:
-            L.append("  - 跨子网 emission 分配 → SN%s %s%%（机制2，与 Gamma 花费分开算）"
-                     % (s.get("target_netuid"), _fmt_num(s.get("pct"), 2)))
-    else:
-        L.append("- 排放：未获取 ｜ gamma支付：未获取（%s）——不得编造，如实写未获取 [taostats API]"
-                 % (cf.get("err") or "taostats 接口未返回"))
 
     # ---- 与上次投研的对比 ----
     if prev_snap:

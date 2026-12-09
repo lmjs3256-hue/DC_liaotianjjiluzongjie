@@ -12,6 +12,7 @@ tg_group_yesterday - 昨日TG群消息日报
 model - 大模型平台切换（/model sn53|sn28，大小写随意）
 gamma - Gamma情报汇总（分步7项：开通列表/收支/周/月/跨网/跨网周/跨网月；也可 /gamma 列表、/gamma 跨网）
 challenge - 链上治理权挑战快照（Conviction所有权争夺：发起/被挑战地址+预计易主时间；也可 /挑战）
+emission - 子网排放比例分配（/emission 50，查所有者/矿工/验证者三方排放比例；也可 /排放）
 water - 水聊侧记（只挑闲聊，可跟日期/天数）
 research - 子网投研报告（/research 29，也可直接发 29）
 archive - 全量重建子网档案（换机器/补历史才用；日常导出自动建档）

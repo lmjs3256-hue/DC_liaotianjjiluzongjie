@@ -379,6 +379,9 @@ HELP = (
     "   /挑战 nopush     只生成不推送（别名 /治理挑战 /所有权）\n"
     "   规则：子网满1年 + 单个 hotkey conviction > 18% eligible alpha → 下个 epoch 易主；\n"
     "   已排除 owner 自身自锁；预计时间按锁仓曲线外推，仅供参考\n"
+    "📊 /排放 子网排放比例分配（bittensor.ai 链上公开数据）：\n"
+    "   /排放 50        查 SN50：所有者/矿工/验证者三方排放比例 + 每日分配，飞书+TG双推\n"
+    "   /排放 118 nopush  只生成不推送（别名 /排放比例 /排放分配 /emission）\n"
     "━━ 子网档案 / 投研 ━━\n"
     "（建档全自动：每次导出日报时自动把提到的子网存档，已建档的增量补充、\n"
     "  未建档的自动新建，无需手动操作）\n"
@@ -760,8 +763,9 @@ _KEYBOARD = {
         ["/社区今日", "/社区昨日"],
         ["/tg群今日", "/群消息"],
         ["/gamma 列表", "/挑战"],
-        ["/模型", "/watch 7"],
-        ["/weekly", "/help"]
+        ["/排放 50", "/模型"],
+        ["/watch 7", "/weekly"],
+        ["/help", "/keyboard"]
     ],
     "resize_keyboard": True
 }
@@ -2254,6 +2258,23 @@ def handle(text, chat_id, from_id=None, msg=None):
         send_async(chat_id, "⚔️ 收到，正在查询链上治理权挑战（Conviction 所有权争夺）%s，稍等…"
                    % ("（只生成不推送）" if push_off else "（生成后推送飞书 + TG）"))
         args = ["challenge"] + (["nopush"] if push_off else [])
+        run_pipeline(args, chat_id, quiet=True)
+    elif cmd in ("排放", "排放比例", "排放分配", "emission"):
+        # 子网排放比例分配查询（/排放 SN，如 /排放 50）：所有者/矿工/验证者三方比例。
+        # 必须带 SN 编号；末尾加 nopush 只生成不推送。
+        push_off = any(x.lower() in ("nopush", "--no-push") for x in parts[1:])
+        sn = None
+        for x in parts[1:]:
+            m = re.fullmatch(r"(?:sn)?(\d{1,4})", x.lower())
+            if m:
+                sn = int(m.group(1))
+                break
+        if sn is None:
+            safe_send(chat_id, "📊 用法：/排放 <子网编号>，例如 /排放 50（查 SN50 的所有者/矿工/验证者排放比例）。")
+            return
+        send_async(chat_id, "📊 收到，正在查询 SN%d 的排放比例分配%s，稍等…"
+                   % (sn, "（只生成不推送）" if push_off else "（生成后推送飞书 + TG）"))
+        args = ["emission", str(sn)] + (["nopush"] if push_off else [])
         run_pipeline(args, chat_id, quiet=True)
     elif cmd in ("社区确认", "community_confirm", "确认冲突", "核实"):
         # 人工确认社区日报冲突，两种写法：

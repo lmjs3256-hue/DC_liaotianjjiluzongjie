@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""v1.30.45/46 回归：收入模块三项链上状态 + GitHub 组织页解析。
+"""v1.30.45/46/49 回归：收入模块链上状态 + 三组排版 + GitHub 组织页解析。
 
-v1.30.46 变更：三项改为简洁两行「排放：开/关 ｜ gamma支付：开/关」，
-来源标记改 [taostats API]（独立于网页版 [taostats]），防止 audit_sources
-在 src_taostats 网页抓取失败时把这两行误判成「引用失败源」改写成未获取。
+v1.30.46：来源标记改 [taostats API]（独立于网页版 [taostats]），防止 audit_sources
+在 src_taostats 网页抓取失败时把这几行误判成「引用失败源」改写成未获取。
+v1.30.49：收入模块按「同类放一起」重排为三组（①排放 ②Gamma ③外部收入与回购），
+排放开关与 gamma 支付开关拆成两行分别归属①/②组，三方排放比例独立成行。
 """
 import json
 import re
@@ -36,42 +37,55 @@ def base_flags(**kw):
 
 def base_inc(**kw):
     inc = {"ok": True, "owner_tao": "2.91", "owner_alpha": "1296",
-           "owner_cut_pct": "18.00", "daily_tao": "16.15"}
+           "owner_cut_pct": "18.00", "daily_tao": "16.15", "daily_alpha": "7200",
+           "owner_pct": "18.00", "miner_pct": "33.00", "validator_pct": "49.00",
+           "owner_alpha": "1296", "miner_alpha": "2376", "validator_alpha": "3528",
+           "owner_tao": "2.91", "miner_tao": "5.24", "validator_tao": "7.77"}
     inc.update(kw)
     return inc
 
 
-# ---- 1. 简洁两行输出 ----
+# ---- 1. 开关拆两行、分属两组（v1.30.49）----
 txt, snap = R.income_block(base_inc(chain_flags=base_flags()))
-check("排放/gamma支付同一行", "- 排放：开 ｜ gamma支付：开" in txt)
+check("排放开关单独行", "- 排放开关：开 [taostats API]" in txt)
+check("gamma支付开关单独行", "- gamma支付开关：开 [taostats API]" in txt)
+check("旧合并行已移除", "- 排放：开 ｜ gamma支付：开" not in txt)
 check("taostats API 标记", "[taostats API]" in txt)
 check("gamma支付明细行", "gamma支付明细：累计铸造 2.06 Γ、花费 2.06 Γ、未花 0.00 Γ" in txt)
 check("烧alpha与笔数", "烧 alpha 5.02 α" in txt and "铸造 3 笔 / 花费 4 笔" in txt)
 check("Gamma价格格式化", "0.002243 τ" in txt and "0.0022431507843" not in txt)
+# 三组顺序与三方比例（v1.30.49）
+check("三组顺序正确", txt.index("【① 排放") < txt.index("【② Gamma") < txt.index("【③ 外部收入与回购"))
+check("三方比例行", "排放比例分配" in txt and "矿工 33.00%" in txt)
 
 # ---- 2. 三态区分 ----
 txt_off, _ = R.income_block(base_inc(chain_flags=base_flags(
     emission_enabled=False, gamma_enabled=False)))
-check("排放关/gamma关", "- 排放：关 ｜ gamma支付：关" in txt_off)
+check("排放关/gamma关", "- 排放开关：关 [taostats API]" in txt_off
+      and "- gamma支付开关：关 [taostats API]" in txt_off)
 check("排放关含义说明", "pool 侧 emission 不计入" in txt_off)
 
 txt_none, _ = R.income_block(base_inc(chain_flags=base_flags(
     emission_enabled=None, gamma_enabled=None)))
-check("未记录写法", "- 排放：未记录 ｜ gamma支付：未记录" in txt_none)
+check("未记录写法", "- 排放开关：未记录 [taostats API]" in txt_none
+      and "- gamma支付开关：未记录 [taostats API]" in txt_none)
 check("未记录≠关说明", "不等于关闭" in txt_none)
-check("未记录不写成关", "- 排放：关" not in txt_none)
+check("未记录不写成关", "- 排放开关：关" not in txt_none)
 
 # 单个组合：排放开、gamma关
 txt_mix, _ = R.income_block(base_inc(chain_flags=base_flags(
     emission_enabled=True, gamma_enabled=False)))
-check("混合态 开/关", "- 排放：开 ｜ gamma支付：关" in txt_mix)
+check("混合态 开/关", "- 排放开关：开 [taostats API]" in txt_mix
+      and "- gamma支付开关：关 [taostats API]" in txt_mix)
 
 # ---- 3. 无数据如实标注 ----
 txt_no, _ = R.income_block(base_inc(chain_flags={"ok": False, "err": "接口未返回"}))
-check("无数据写未获取", "- 排放：未获取 ｜ gamma支付：未获取" in txt_no and "接口未返回" in txt_no)
+check("无数据写未获取", "- 排放开关：未获取" in txt_no
+      and "- gamma支付开关：未获取" in txt_no and "接口未返回" in txt_no)
 check("无数据不编造", "累计铸造 2.06" not in txt_no)
 txt_none2, _ = R.income_block(base_inc())
-check("无 chain_flags 也写未获取", "排放：未获取 ｜ gamma支付：未获取" in txt_none2)
+check("无 chain_flags 也写未获取", "排放开关：未获取" in txt_none2
+      and "gamma支付开关：未获取" in txt_none2)
 
 # ---- 4. 机制2 跨子网分配单列 ----
 txt_share, _ = R.income_block(base_inc(chain_flags=base_flags(
@@ -84,7 +98,7 @@ check("[taostats API] 不在 _MARK_OF", "[taostats API]" not in R._MARK_OF)
 check("[taostats] 仍在 _MARK_OF", "[taostats]" in R._MARK_OF)
 # 模拟：src_taostats 网页失败，但带 [taostats API] 的三项行不应被判失败源
 fake_sources = {"taostats": {"ok": False, "err": "网页未解析"}, "bittensor.ai": {"ok": True}}
-line_ok = "- 排放：开 ｜ gamma支付：开 [taostats API]"
+line_ok = "- 排放开关：开 [taostats API]"
 line_bad = "- something [taostats]"
 d = "HEADER\n" + line_ok + "\n" + line_bad + "\nFOOT"
 _, hits = R.audit_sources(d, fake_sources)
@@ -94,7 +108,10 @@ check("网页标记行仍被判", line_bad in hit_lines)
 
 # ---- 6. 提示词 ----
 sp = R.research_prompt(14)
-check("提示词含新格式", "- 排放：开 ｜ gamma支付：开 [taostats API]" in sp)
+check("提示词含排放开关新格式", "- 排放开关：开 [taostats API]" in sp)
+check("提示词含gamma开关新格式", "- gamma支付开关：开 [taostats API]" in sp)
+check("提示词三组顺序", "①「排放」组" in sp and "②「Gamma」组" in sp and "③「外部收入与回购」组" in sp)
+check("提示词三方比例", "三方排放比例必须写" in sp)
 check("提示词未记录≠关", "未记录≠关" in sp)
 check("提示词强调独立API", "即使网页版 taostats 抓取失败" in sp)
 

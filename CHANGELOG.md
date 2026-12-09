@@ -8,11 +8,19 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.48** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.49** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
 
 ---
+
+## v1.30.49 — 2026-12-09
+
+**新增 `/排放 SN` 三方排放比例查询 + 收入模块「同类放一起」三组重排**
+
+- **独立查询命令 `/排放 50`**（别名 `/排放比例` `/排放分配` `/emission`）：查单个子网的每日 emission 在**所有者 / 矿工 / 验证人**三方的分配比例，附各自 α·τ、每日总量、链上排放/gamma 开关，飞书+TG 双推；末尾 `nopush` 只生成不推。数据源复用 `subnet_research.src_income(sn)`（bittensor.ai 子网页 Daily distribution），纯模板渲染不调模型；页面未列的一方（如 owner cut=0 的 SN50 无 Owner 行）如实写「未单列」，不臆造 0%。新增 `emission_intel.py`（`run_emission`/`collect`/`format_report`），pipeline mode `emission`，TG 命令分派 + HELP + 键盘 + BotFather 命令同步。
+- **收入与回购模块按「同类放一起」重排为三组**（用户要求）：`income_block()` 与 `research_prompt()` 同步改为 ①排放（开关 + 三方排放比例 + 链上排放收入 + 净 emission）→ ②Gamma（支付开关 + 明细 + 跨子网分配）→ ③外部收入与回购（外部收入未获取 + 协议回购 + 所有者回购）。三方比例独立成行、按所有者→矿工→验证人顺序；**排放开关与 gamma 支付开关由合并一行拆成两行**、各归①/②组（`排放开关：开` / `gamma支付开关：开`），三态 开/关/未记录（未记录≠关）不变；`[taostats API]` 来源标记保持独立、不被 audit 误判。
+- 回归：`test_emission_v13049.py` 46/46（三方比例/未列兜底/双推/SN校验/三组顺序/开关拆行）；`test_gamma_flags_v13045.py` 更新为 44/44；全量测试文件通过。
 
 ## v1.30.48 — 2026-12-08
 

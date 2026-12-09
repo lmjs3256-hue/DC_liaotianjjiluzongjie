@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.49"
+__version__ = "1.30.51"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -1486,7 +1486,7 @@ COMPRESS_PROMPT = (
 
 
 def compress_digest(cfg, digest, lo, hi, system_prompt=None, sanitize_fn=None, cut_hint=None,
-                    rounds=2):
+                    rounds=2, pretrim=None):
     """字数上限闸门：**只限上限、不设下限**（用户明确要求）。
 
     超过 hi 就再来一轮纯删减（只删不增）。lo 参数保留仅为兼容旧调用，
@@ -1502,6 +1502,19 @@ def compress_digest(cfg, digest, lo, hi, system_prompt=None, sanitize_fn=None, c
                        "再把保留的每条压到最短能说清的长度；🔥 必读重点、全部小节标题、"
                        "所有 SN 编号/数字/人名必须保留。")
     cur = digest
+    # v1.30.50：超长稿先机械粗裁到「略高于上限」的缓冲带，再进 LLM 精修。
+    # 原因：实测 4021 字稿让模型压三轮，前两轮每轮只删 700/73 字却各花 40 秒；
+    # 机械裁剪按「次要板块→条数→句子」走、不耗模型、保 SN 编号与小节标题，
+    # 先把明显超出的量砍掉，能让 LLM 只剩 1 轮精修、甚至直接收尾。
+    # pretrim 是可选回调 pretrim(digest, hi) -> str；仅投研链路传入（日报结构不同、
+    # 裁剪节名不匹配，不传以保持原行为）。
+    if pretrim and _nchars(cur) > hi:
+        try:
+            _n_before = _nchars(cur)
+            cur = pretrim(cur, hi)
+            log("压缩前机械粗裁：%d → %d 字（目标上限 %d）" % (_n_before, _nchars(cur), hi))
+        except Exception as e:
+            log("压缩前机械粗裁跳过（%s）" % e)
     for _attempt in range(max(1, int(rounds))):
         n = _nchars(cur)
         if n <= hi:
@@ -1525,6 +1538,14 @@ def compress_digest(cfg, digest, lo, hi, system_prompt=None, sanitize_fn=None, c
             n2 = len(re.sub(r"\s", "", fixed))
             if n2 >= n:
                 log("压缩稿未变短（%d → %d 字），改用机械裁剪兜底" % (n, n2))
+                break
+            # v1.30.50 低收益熔断：单轮只删掉 <5% 且 <100 字，说明模型在挤牙膏，
+            # 再来一轮也是空耗（SN92 实测第 2 轮 3312→3239 仅删 73 字却花 40 秒）。
+            # 直接停手交给末尾的 trim_to_limit 机械收尾，不浪费 LLM 调用。
+            _gain = n - n2
+            if _gain < max(100, int(n * 0.05)):
+                log("压缩收益过低（%d → %d 字，仅删 %d 字），停止模型压缩、机械裁剪收尾"
+                    % (n, n2, _gain))
                 break
             log("篇幅超限（%d 字 > %d），已压缩到 %d 字" % (n, int(hi * 1.06), n2))
             cur = fixed
@@ -1696,6 +1717,97 @@ def trim_to_limit(digest, hi, log_fn=None):
                            % (bool(_SN_IN_TEXT.search(ln)), _nchars(rebuild())))
 
     return rebuild()
+
+
+def pretrim_research(digest, hi, log_fn=None):
+    """投研报告专用机械粗裁（v1.30.50）：只删「🗓 重要事件时间线」里的冗余条目。
+
+    为什么不用通用 trim_to_limit：投研小节标题是 emoji 开头（🗓 📊 💰 📌），
+    不在 _SECTION_WORDS 里，通用函数识别不到节，会退化成「截长句」，可能误伤
+    用户点名要求逐条保留的「📢 当日社区动态」与带数字的「💰 收入与回购」。
+
+    只动时间线一个节，其余节（项目介绍/当前数据/收入与回购/社区动态/频道补充/
+    预期跟踪）一行不碰。删除优先级：
+      1) 内容重复的条目（同一事件保留最新一条，删更早的重复）；
+      2) 不带 SN 编号、非红色📰 的普通条目（从旧到新）。
+    红色📰 资讯条目无条件保留；时间线至少留 3 条；只裁到 hi 或刚好够，不追求极限。
+    """
+    log_fn = log_fn or (lambda m: None)
+    lines = (digest or "").split("\n")
+
+    def nchars(s):
+        return len(re.sub(r"\s", "", s or ""))
+
+    def is_head(s):
+        t = (s or "").strip()
+        if not t or t.startswith("-") or t.startswith(">"):
+            return False
+        if t.startswith("**"):
+            return True
+        return bool(re.match(r"^[🗓📊💰📌🎯📢🔎]", t))
+
+    # 定位时间线节：从「🗓 重要事件时间线」到下一个节标题
+    tl_start = tl_end = None
+    for i, ln in enumerate(lines):
+        if re.match(r"^🗓\s*重要事件时间线", ln.strip()):
+            tl_start = i
+            for j in range(i + 1, len(lines)):
+                if is_head(lines[j]):
+                    tl_end = j
+                    break
+            break
+    if tl_start is None:              # 结构不认识 → 原样返回，交给 LLM/trim_to_limit
+        return digest
+    if tl_end is None:
+        tl_end = len(lines)
+    idxs = [i for i in range(tl_start + 1, tl_end)
+            if lines[i].strip().startswith("- ")]
+    if len(idxs) <= 3:
+        return digest
+
+    def protected(i):
+        # 红色资讯必留：报告里 📰 前可能夹 ** 加粗标记（<font color="red">**📰 ...），
+        # 用正则兜住各种写法，不能只匹配字面串。
+        return bool(re.search(r'<font color="red">\s*\*{0,2}\s*📰', lines[i]))
+
+    def core_key(s):
+        # 去掉日期前缀后取前 24 字做重复判据（GitHub 连续两天同内容会命中）
+        body = re.sub(r"^\s*-\s*\d{4}-\d{2}-\d{2}\s*·\s*", "", s)
+        body = re.sub(r"^\s*-\s*\d{1,2}-\d{1,2}\s*·\s*", "", body)
+        return re.sub(r"\s", "", body)[:24]
+
+    before = nchars(digest)
+    cur_n = before
+    # 1) 重复条目：保留首次出现的（最新），后续标为可删
+    to_remove = set()
+    seen = set()
+    for i in idxs:
+        if protected(i):
+            continue
+        k = core_key(lines[i])
+        if k in seen:
+            to_remove.add(i)
+        else:
+            seen.add(k)
+    # 2) 无 SN 编号、非红色📰 的普通条目（从旧到新）
+    for i in reversed(idxs):
+        if i in to_remove or protected(i):
+            continue
+        if not re.search(r"SN\s?\d{1,3}", lines[i], re.I):
+            to_remove.add(i)
+
+    removed = 0
+    for i in sorted(to_remove, reverse=True):
+        if cur_n <= hi or len(idxs) - removed <= 3:
+            break
+        cur_n -= nchars(lines[i])
+        lines[i] = None
+        removed += 1
+    if not removed:
+        return digest
+    log_fn("投研机械粗裁：时间线删 %d 条冗余事件，%d → %d 字"
+           % (removed, before, cur_n))
+    return "\n".join(ln for ln in lines if ln is not None)
 
 
 def _section_title(line):

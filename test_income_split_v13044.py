@@ -36,8 +36,8 @@ txt, snap = R.income_block(INC)
 # ---- 1. 数据输入块：两类口径都在、明确区分 ----
 check("输入块含链上排放收入行", "链上排放收入" in txt and "2.91 τ/日" in txt)
 check("标明协议补贴非产品营收", "协议补贴非产品营收" in txt)
-check("输入块含外部收入行", "外部收入（产品/服务真实营收）" in txt)
-check("外部收入如实未获取", "**未获取**" in txt and "不披露链外客户营收" in txt)
+check("输入块含外部收入行", "外部收入：未获取" in txt)
+check("外部收入如实未获取不解释", "外部收入：未获取" in txt and "不披露链外客户营收" not in txt)
 check("口径硬区分说明存在", "收入分两类" in txt and "绝不能混为一谈" in txt)
 check("明禁相加/冒充", "不得拿链上 emission 冒充外部营收" in txt and "不得把两者相加" in txt)
 check("社区线索须标未验证", "⚠️未验证" in txt)
@@ -49,7 +49,7 @@ check("提示词要求收入分两类", "收入必须分两类写" in sp and "�
 check("提示词禁把emission说成营收", "严禁" in sp and "真实商业收入" in sp)
 check("提示词禁相加", "把两者相加" in sp)
 check("提示词示例用链上排放收入", "链上排放收入：<font" in sp)
-check("提示词外部收入未获取写法", "未获取（数据源不披露链外营收）" in sp)
+check("提示词外部收入只写未获取", "只写「未获取」三个字，不要任何解释" in sp)
 
 # ---- 3. 快照字段不变（不破坏历史对比） ----
 check("快照仍记owner_tao", "owner_tao" in (snap or {}))

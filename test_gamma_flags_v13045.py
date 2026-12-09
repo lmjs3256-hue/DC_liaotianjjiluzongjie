@@ -91,7 +91,7 @@ check("无 chain_flags 也写未获取", "排放开关：未获取" in txt_none2
 txt_share, _ = R.income_block(base_inc(chain_flags=base_flags(
     gamma_emission_shares=[{"target_netuid": 64, "pct": 12.5}])))
 check("跨子网分配单列", "跨子网 emission 分配 → SN64 12.50%" in txt_share)
-check("机制2分开算", "机制2，与 Gamma 花费分开算" in txt_share)
+check("机制2标注保留", "机制2" in txt_share and "与 Gamma 花费分开算" not in txt_share)
 
 # ---- 5. 核心回归：来源标记不被 audit_sources 误判 ----
 check("[taostats API] 不在 _MARK_OF", "[taostats API]" not in R._MARK_OF)

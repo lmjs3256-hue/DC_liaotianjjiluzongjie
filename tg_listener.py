@@ -2008,7 +2008,8 @@ def _start_research(sn_arg, days_n, chat_id, feedback=""):
     if feedback:
         send_async(chat_id, "🔬 收到，**按你的反馈重做 SN%d%s 的投研报告**（回看 %d 天）。\n"
                             "反馈：%s\n"
-                            "会重新核对名称/事实并重抓全网%s，约 1-3 分钟…"
+                            "会重新核对名称/事实并重抓全网%s，素材多时通常 3-6 分钟；"
+                            "抓取与压缩阶段会持续记日志，跑完自动推送，不是卡住。"
                             % (sn, (" " + name) if name else "", days, feedback[:200], _dtt_step))
         # 反馈必须原样传（含空格标点）：pipeline 侧靠整句理解「改名为 X」这种句式，
         # 拆成 token 再拼回去容易丢中文标点和语气词。`~fb` 是分隔符（不能用 `--fb`，
@@ -2018,7 +2019,8 @@ def _start_research(sn_arg, days_n, chat_id, feedback=""):
         return
     send_async(chat_id, "🔬 收到，正在做 **SN%d%s** 的重要事件跟踪报告（回看 %d 天档案）。\n"
                         "流程：调取本地子网档案 → 抓取链上数据站/官网/GitHub/新闻/搜索/X%s "
-                        "→ 交叉核验 → 生成报告，约 1-3 分钟…"
+                        "→ 交叉核验 → 生成报告。素材多时通常 3-6 分钟，"
+                        "中间抓取/校对/压缩会持续记日志，跑完自动推送飞书+TG，不是卡住。"
                         % (sn, (" " + name) if name else "", days, _dtt_step))
     run_pipeline(["research", str(sn)] + ([days_n] if days_n else []), chat_id, quiet=True)
 

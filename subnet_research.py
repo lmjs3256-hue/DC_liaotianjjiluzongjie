@@ -3271,7 +3271,9 @@ _RESEARCH_PROMPT_TMPL = (
     "- **时间线末尾固定写一行注明**（紧跟最后一条事件，独占一行）："
     "`<font color=\"red\">红色加粗</font>条目为最新资讯`。这行是图例，不参与事件计数。\n"
     "\n**📊 当前数据**（只保留**当前价格**，一行即可；不要市值/池子/emission/tempo/epoch 等任何其它指标。"
-    "价格必须照抄抓取原文，不许换算；抓不到就写「当前价格：未获取」。格式：`当前价格：0.002504 τ [bittensor.ai]`）\n"
+    "价格照抄抓取原文、不许换算。**只写数值和单位，不写来源标记、不写括号里的多源核对/精度说明**"
+    "（用户有多个渠道自行验证，数据不对会反馈）。格式：`当前价格：0.002504 τ`；"
+    "抓不到就写「当前价格：未获取」）\n"
     "\n**💰 收入与回购**（用户明确要求必须有这一段；3-6 行，每行一条，格式 `- 项目：数值 · 变化说明`）\n"
     "- **必须回答三件事**：① 收入多少（所有者抽成比例 + 每日收入 τ）② 趋势如何（协议回购上升/下降/持平）"
     "③ 有没有回购、回购多少（协议回购 vs 所有者回购**分开写**，别混成一句）。\n"
@@ -3279,7 +3281,7 @@ _RESEARCH_PROMPT_TMPL = (
     "拿到的 emission（协议补贴/通胀，**不等于项目卖产品赚的钱**）；②「**外部收入**」= 产品/服务向链外客户"
     "收取的真实营收（订阅/API/合同/销售）。两类**各写一行、分开标注**；**严禁**把链上 emission 说成"
     "「营收/收入」让人误以为项目有真实商业收入，也**严禁**把两者相加。数据站只披露前者时，"
-    "外部收入写「未获取（数据源不披露链外营收）」，照抄输入里的口径说明；"
+    "外部收入**只写「未获取」三个字，不要任何解释**（不写「数据源不披露」之类）；"
     "群聊/新闻里有外部营收线索才单列并标 ⚠️未验证 + 来源，不得写成已核实金额。\n"
     "- **收入与回购段按三组顺序写、同类放一起（v1.30.49 硬性）**："
     "①「排放」组（排放开关 + 三方排放比例 + 链上排放收入 + 净 emission）→"
@@ -3887,7 +3889,7 @@ def income_block(inc, prev_snap=None, source_tag="[bittensor.ai]"):
              "这是协议补贴/通胀，**不是项目卖产品或服务赚的钱**；"
              "②「外部收入」= 项目产品/服务向链外客户收取的真实营收（订阅/API/合同/销售等）。"
              "本数据源（bittensor.ai / dtaoscan）**只披露链上排放收入，不含外部营收**，"
-             "故外部收入本期标注「未获取（数据源不披露）」，不得拿链上 emission 冒充外部营收，"
+             "故外部收入只写「未获取」三字、不解释，不得拿链上 emission 冒充外部营收，"
              "也不得把两者相加。若群聊/社区/新闻里有外部营收线索，另按线索标注来源与 ⚠️未验证，"
              "不能写成已核实金额。")
 
@@ -3967,7 +3969,7 @@ def income_block(inc, prev_snap=None, source_tag="[bittensor.ai]"):
                     ("；Gamma 价格 %s τ" % _fmt_num(cf["gamma_price"], 6))
                     if cf.get("gamma_price") else ""))
         for s in cf.get("gamma_emission_shares") or []:
-            L.append("  - 跨子网 emission 分配 → SN%s %s%%（机制2，与 Gamma 花费分开算）"
+            L.append("  - 跨子网 emission 分配 → SN%s %s%%（机制2）"
                      % (s.get("target_netuid"), _fmt_num(s.get("pct"), 2)))
     else:
         L.append("- gamma支付开关：未获取 ｜ gamma支付明细：未获取（%s）——不得编造，如实写未获取 [taostats API]"
@@ -3975,20 +3977,16 @@ def income_block(inc, prev_snap=None, source_tag="[bittensor.ai]"):
 
     # ================= ③ 外部收入与回购 =================
     L.append("\n【③ 外部收入与回购】")
-    L.append("- 外部收入（产品/服务真实营收）：**未获取**——bittensor.ai/dtaoscan 只披露链上 emission，"
-             "不披露链外客户营收；如群聊/新闻有线索须另标来源与 ⚠️未验证，不得用链上 emission 代替。")
+    L.append("- 外部收入：未获取")
     L.append("回购分两种，**不要混为一谈**：①「协议回购」= 链上把多余 emission 的 TAO "
              "从池子买入 alpha（推价，全子网通用机制）；"
              "②「所有者回购」= 子网团队用自己的 owner cut 买回 alpha 或销毁（团队主动行为）。")
     pb = inc.get("protocol_buy") or {}
     if pb.get("days"):
-        # 日期区间有就写，没有就省略括号（不要留「近 30 天， ~ 」这种空区间）
-        _span = ""
-        if pb.get("first") and pb.get("last"):
-            _span = "，%s ~ %s" % (pb["first"], pb["last"])
-        L.append("- 协议回购（近 %d 天%s）：累计 %s τ，日均 %s τ，有回购 %d 天 / 零回购 %d 天；"
+        # v1.30.51：用户要求去掉日期范围（近 30 天已足够明确，具体区间是冗余信息）
+        L.append("- 协议回购（近 %d 天）：累计 %s τ，日均 %s τ，有回购 %d 天 / 零回购 %d 天；"
                  "趋势%s %s"
-                 % (pb["days"], _span,
+                 % (pb["days"],
                     _fmt_num(pb.get("sum"), 2), _fmt_num(pb.get("avg"), 2),
                     pb.get("active_days", 0), pb.get("zero_days", 0),
                     _trend_word(pb), source_tag))
@@ -4006,8 +4004,7 @@ def income_block(inc, prev_snap=None, source_tag="[bittensor.ai]"):
                         _fmt_num(p30, 0), _fmt_num(ob.get("pool_tao_30d"), 2),
                         (ob.get("pool_share_30d") or 0) * 100, source_tag))
         else:
-            L.append("- 所有者回购（近 30 天）：**零**——团队没有用自己的 owner cut 回购 "
-                     "（不代表没收入，只代表收入没拿来回购） %s" % source_tag)
+            L.append("- 所有者回购（近 30 天）：**零**（团队未用 owner cut 回购） %s" % source_tag)
         life = (ob.get("burn_alpha_life") or 0) + (ob.get("pool_alpha_life") or 0)
         if life:
             # 终身累计要拆开写：销毁型和池内买入是两种不同性质的行为，
@@ -5293,25 +5290,30 @@ def run_research(cfg, sn_arg, targets=None, days=14, log=print, llm=None, push=T
         log("投研校对跳过（%s）" % e)
     digest = (digest or "").strip()
     # 字数闸门：只限上限（默认 3000 字，config.research_max_chars 可改），不设下限。
+    # v1.30.50 三招治「压缩空转」：① 压缩前 pretrim_research 机械裁掉时间线冗余事件
+    # （不碰社区动态/收入/红色资讯/SN 编号）；② compress_digest 单轮收益 <5% 即熔断
+    # 转机械收尾（模型挤牙膏时不再空耗 40 秒/轮）；③ 两招仍超才交给模型精修。
     # rounds=3：模型每轮只删一部分，两轮常常压不到位（实测 5061→3465），三轮才收得住。
     try:
-        digest = pipeline.compress_digest(cfg, digest, 0, max_chars, rounds=3,
-                                          system_prompt=RESEARCH_COMPRESS_PROMPT,
-                                          sanitize_fn=lambda s: pipeline.strip_length_tags(s),
-                                          cut_hint="报告有四段骨架（时间线 / 当前数据 / 收入与回购 / 预期跟踪），"
-                                                   "有 dtt 社区素材时还有第五段「📢 当日社区动态」。"
-                                                   "压缩顺序：① 先删时间线里最不重要的整条事件（合并同类、去掉铺垫词）；"
-                                                   "② 每条事件压到一行、去掉形容词与重复解释，**但日期、事件核心、"
-                                                   "✅已验证/⚠️未验证标记必须留着**；"
-                                                   "③ 预期跟踪压到 4 条；"
-                                                   "④ 「📢 当日社区动态」**只许压短表述、绝对不许整节删除**，"
-                                                   "每条的 [社区] 标记、⚠️未验证、人名、消息具体内容必须保留；"
-                                                   "⑤ 「当前价格」「💰 收入与回购」两段**永远不许删**"
-                                                   "（收入段是用户点名要求的）；收入段最多把相近项合并成一行，"
-                                                   "但收入额、回购金额、变化百分比一个都不许丢；"
-                                                   "⑥ 时间线末尾的红色图例注明行、以及带 <font color=\"red\">📰</font> 的"
-                                                   "红色资讯条目**不许删**。"
-                                                   "全部数字、来源标记、人名、SN 编号、<font color=\"red\"> 标红必须原样保留。")
+        digest = pipeline.compress_digest(
+            cfg, digest, 0, max_chars, rounds=3,
+            pretrim=lambda d, hi: pipeline.pretrim_research(d, hi, log_fn=log),
+            system_prompt=RESEARCH_COMPRESS_PROMPT,
+            sanitize_fn=lambda s: pipeline.strip_length_tags(s),
+            cut_hint="报告有四段骨架（时间线 / 当前数据 / 收入与回购 / 预期跟踪），"
+                     "有 dtt 社区素材时还有第五段「📢 当日社区动态」。"
+                     "压缩顺序：① 先删时间线里最不重要的整条事件（合并同类、去掉铺垫词）；"
+                     "② 每条事件压到一行、去掉形容词与重复解释，**但日期、事件核心、"
+                     "✅已验证/⚠️未验证标记必须留着**；"
+                     "③ 预期跟踪压到 4 条；"
+                     "④ 「📢 当日社区动态」**只许压短表述、绝对不许整节删除**，"
+                     "每条的 [社区] 标记、⚠️未验证、人名、消息具体内容必须保留；"
+                     "⑤ 「当前价格」「💰 收入与回购」两段**永远不许删**"
+                     "（收入段是用户点名要求的）；收入段最多把相近项合并成一行，"
+                     "但收入额、回购金额、变化百分比一个都不许丢；"
+                     "⑥ 时间线末尾的红色图例注明行、以及带 <font color=\"red\">📰</font> 的"
+                     "红色资讯条目**不许删**。"
+                     "全部数字、来源标记、人名、SN 编号、<font color=\"red\"> 标红必须原样保留。")
     except Exception as e:
         log("投研压缩跳过（%s）" % e)
     # 排版整理：时间线每行一条、条间不空行、补 `- `、删占位条目

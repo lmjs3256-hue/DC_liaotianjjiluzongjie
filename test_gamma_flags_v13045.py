@@ -47,8 +47,8 @@ def base_inc(**kw):
 
 # ---- 1. 开关拆两行、分属两组（v1.30.49）----
 txt, snap = R.income_block(base_inc(chain_flags=base_flags()))
-check("排放开关单独行", "- 排放开关：开 [taostats API]" in txt)
-check("gamma支付开关单独行", "- gamma支付开关：开 [taostats API]" in txt)
+check("排放开关单独行", "- 排放开关：开" in txt)
+check("gamma支付开关单独行", "- gamma支付开关：开" in txt)
 check("旧合并行已移除", "- 排放：开 ｜ gamma支付：开" not in txt)
 check("taostats API 标记", "[taostats API]" in txt)
 check("gamma支付明细行", "gamma支付明细：累计铸造 2.06 Γ、花费 2.06 Γ、未花 0.00 Γ" in txt)
@@ -61,22 +61,22 @@ check("三方比例行", "排放比例分配" in txt and "矿工 33.00%" in txt)
 # ---- 2. 三态区分 ----
 txt_off, _ = R.income_block(base_inc(chain_flags=base_flags(
     emission_enabled=False, gamma_enabled=False)))
-check("排放关/gamma关", "- 排放开关：关 [taostats API]" in txt_off
-      and "- gamma支付开关：关 [taostats API]" in txt_off)
+check("排放关/gamma关", "- 排放开关：关" in txt_off
+      and "- gamma支付开关：关" in txt_off)
 check("排放关含义说明", "pool 侧 emission 不计入" in txt_off)
 
 txt_none, _ = R.income_block(base_inc(chain_flags=base_flags(
     emission_enabled=None, gamma_enabled=None)))
-check("未记录写法", "- 排放开关：未记录 [taostats API]" in txt_none
-      and "- gamma支付开关：未记录 [taostats API]" in txt_none)
+check("未记录写法", "- 排放开关：未记录" in txt_none
+      and "- gamma支付开关：未记录" in txt_none)
 check("未记录≠关说明", "不等于关闭" in txt_none)
 check("未记录不写成关", "- 排放开关：关" not in txt_none)
 
 # 单个组合：排放开、gamma关
 txt_mix, _ = R.income_block(base_inc(chain_flags=base_flags(
     emission_enabled=True, gamma_enabled=False)))
-check("混合态 开/关", "- 排放开关：开 [taostats API]" in txt_mix
-      and "- gamma支付开关：关 [taostats API]" in txt_mix)
+check("混合态 开/关", "- 排放开关：开" in txt_mix
+      and "- gamma支付开关：关" in txt_mix)
 
 # ---- 3. 无数据如实标注 ----
 txt_no, _ = R.income_block(base_inc(chain_flags={"ok": False, "err": "接口未返回"}))
@@ -98,7 +98,7 @@ check("[taostats API] 不在 _MARK_OF", "[taostats API]" not in R._MARK_OF)
 check("[taostats] 仍在 _MARK_OF", "[taostats]" in R._MARK_OF)
 # 模拟：src_taostats 网页失败，但带 [taostats API] 的三项行不应被判失败源
 fake_sources = {"taostats": {"ok": False, "err": "网页未解析"}, "bittensor.ai": {"ok": True}}
-line_ok = "- 排放开关：开 [taostats API]"
+line_ok = "- 排放开关：开"
 line_bad = "- something [taostats]"
 d = "HEADER\n" + line_ok + "\n" + line_bad + "\nFOOT"
 _, hits = R.audit_sources(d, fake_sources)
@@ -108,8 +108,9 @@ check("网页标记行仍被判", line_bad in hit_lines)
 
 # ---- 6. 提示词 ----
 sp = R.research_prompt(14)
-check("提示词含排放开关新格式", "- 排放开关：开 [taostats API]" in sp)
-check("提示词含gamma开关新格式", "- gamma支付开关：开 [taostats API]" in sp)
+check("提示词含排放开关新格式", "- 排放开关：开`" in sp)
+check("提示词含gamma开关新格式", "- gamma支付开关：开`" in sp)
+check("提示词开关不带来源标记", "[taostats API]" not in sp.split("排放 / gamma支付开关拆成两行")[1].split("跨子网")[0])
 check("提示词三组顺序", "①「排放」组" in sp and "②「Gamma」组" in sp and "③「外部收入与回购」组" in sp)
 check("提示词三方比例", "三方排放比例必须写" in sp)
 check("提示词未记录≠关", "未记录≠关" in sp)

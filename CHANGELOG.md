@@ -8,9 +8,21 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.54** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.55** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
+
+---
+
+## v1.30.55 — 2026-12-10
+
+**12h 节流明确按频道隔离 + force 强制重导 + 修 rao repush 最新 bug**
+
+- **背景**：用户 12-10 发 `/rao日报` 想重新导出，结果走「<12h 复用最近导出」没真正导出，误以为被 price-talk 的导出串了。排查确认：state 文件本就按频道隔离（`_digest_state.json` vs `_digest_state_rao.json`），被挡是 rao 自己 00:35 有一条导出（上轮实跑建档验证时留下的），**不是跨频道串扰**。用户诉求「同一频道才算 12h、不同频道分开计算」代码已满足，本次加固并给出口。
+- **force 强制重导**：新增位置参数 `force`/`强刷`/`强制`/`重导`/`重新导出`（`_strip_force` 剥离、`cfg["_force_export"]` 标志）；`/rao日报 force`、`/digest force`、`python pipeline.py --channel rao daily force` 均可绕过本频道 12h 与每日上限，序号顺延不覆盖旧导出，且只作用当前频道。`_plan_digest` 加可选 `now` 参数便于测试。
+- **日志明确频道**：`节流模式[dtao/rao]` 标注频道；resummarize 提示写清「本频道上次导出时间 + 想重导加 force + 不影响另一频道」，避免再被误读成「没成功」。
+- **修 bug**：`_latest_digest_date()` 正则写死 `dtao_`，导致 rao 的 `/repush 最新` glob 到 `rao_*.digest.txt` 却被正则过滤、永远返回 None。改为按 `channel_key` 动态匹配（rao 现能正确找到 12-09）。
+- **回归**：新增 `test_channel_throttle_force_v13055.py` 19/19（两频道节流独立、force 绕过、上限越过、latest digest 分频道）。
 
 ---
 

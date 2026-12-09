@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.54"
+__version__ = "1.30.55"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -3958,7 +3958,12 @@ def _export_json_path(cfg, day_str, seq):
                         "%s_%s.%d.json" % (channel_key(cfg), day_str, seq))
 
 def _throttle_cfg(cfg):
-    """节流参数：每日最多导出次数 + 两次导出最小间隔（小时），均可在 config.json 覆盖。"""
+    """节流参数：每日最多导出次数 + 两次导出最小间隔（小时），均可在 config.json 覆盖。
+
+    v1.30.55：节流计数/间隔**完全按频道隔离**——调用方传入的 cfg 已 apply_channel，
+    _day_exports(cfg) 读本频道 state（dtao→_digest_state.json，rao→_digest_state_rao.json）。
+    price-talk 的导出不会占用 rao 的间隔额度，反之亦然。
+    """
     max_per_day = int(cfg.get("max_exports_per_day", 2))
     interval_h = float(cfg.get("min_export_interval_hours", 12))
     if max_per_day < 1:
@@ -3967,17 +3972,41 @@ def _throttle_cfg(cfg):
         interval_h = 0
     return max_per_day, interval_h
 
-def _plan_digest(cfg, day_str, tz):
-    """节流决策（按自然日 day_str 计）：
+
+# v1.30.55：位置参数里出现这些词即视为「强制重新导出」，绕过本频道 12h 节流。
+_FORCE_WORDS = ("force", "强刷", "强制", "重导", "重新导出")
+
+
+def _strip_force(extra):
+    """从位置参数里剥离 force 开关，返回 (剩余参数, 是否强制重导)。"""
+    out, force = [], False
+    for x in (extra or []):
+        if str(x).strip().lower() in _FORCE_WORDS:
+            force = True
+        else:
+            out.append(x)
+    return out, force
+
+
+def _plan_digest(cfg, day_str, tz, now=None):
+    """节流决策（按自然日 day_str 计，**且按频道隔离**）：
        exportN      -> 当天第 N 次，且距上次导出 ≥interval_h，正常导出
        resummarize  -> 当天不足上限但间隔 <interval_h：复用最近一次导出记录重总结，不重新导出
        merge        -> 当天已导出达上限：合并所有导出记录重总结，不再导出
        参数（每日上限 / 最小间隔）可在 config.json 用 max_exports_per_day / min_export_interval_hours 调整。
        返回 (action, source_jsons)
+
+       v1.30.55：cfg["_force_export"]=True 时跳过 12h/上限节流，强制真实导出一次
+       （供 /rao日报 force、/digest force 用；仍是本频道，序号顺延不覆盖旧导出）。
     """
     max_per_day, interval_h = _throttle_cfg(cfg)
     exps = _day_exports(cfg, day_str)
-    now = datetime.datetime.now(tz)
+    now = now or datetime.datetime.now(tz)   # 可注入时间，便于测试；默认真实时间
+    if cfg.get("_force_export"):
+        last_txt = exps[-1]["ts"] if exps else "无"
+        log("强制重导：忽略频道「%s」的 %.0fh 节流（上次导出 %s），本次真实导出"
+            % (channel_key(cfg), interval_h, last_txt))
+        return "export%d" % (len(exps) + 1), []
     if len(exps) >= max_per_day:
         return "merge", [e["json"] for e in exps]
     if len(exps) >= 1:
@@ -4523,17 +4552,20 @@ def run_one_day(cfg, after_dt, before_dt):
     channel_name = cfg.get("channel_name", "price-talk")
     tz = datetime.timezone(datetime.timedelta(hours=8))
 
-    # 1) 节流决策
+    # 1) 节流决策（v1.30.55：明确标注频道，隔离两频道的 12h 计时）
     max_per_day, interval_h = _throttle_cfg(cfg)
     action, sources = _plan_digest(cfg, day_str, tz)
+    ch_exps = _day_exports(cfg, day_str)  # 本频道当日导出（非全局）
     if action.startswith("export"):
-        seq = len(_day_exports(cfg, day_str)) + 1
+        seq = len(ch_exps) + 1
         mode_label = "导出第%d次" % seq
     elif action == "resummarize":
-        mode_label = "复用最近导出重总结（<%.0fh，未重新导出）" % interval_h
+        last_ts = ch_exps[-1]["ts"] if ch_exps else "?"
+        mode_label = ("复用本频道最近导出重总结（本频道上次 %s，<%.0fh；"
+                      "想重导请加 force/强刷，不影响另一频道）" % (last_ts, interval_h))
     else:  # merge
-        mode_label = "合并%d次导出重总结（当日已达%d次上限，未重新导出）" % (len(sources), max_per_day)
-    log("节流模式：%s（%s）" % (action, mode_label))
+        mode_label = "合并%d次导出重总结（本频道当日已达%d次上限，未重新导出）" % (len(sources), max_per_day)
+    log("节流模式[%s]：%s（%s）" % (channel_key(cfg), action, mode_label))
 
     # 跨日去重：前一日「昨日 00:00 → 当日中午」的导出会覆盖今日凌晨，
     # 前一日 digest 已写过的内容不能换个日期再进今天的输入。
@@ -5285,12 +5317,18 @@ def _resolve_day_alias(ds, tz):
 
 
 def _latest_digest_date(cfg):
-    """扫描 exports/<频道key>_YYYY-MM-DD.digest.txt，返回最新日期；无则返回 None。"""
+    """扫描 exports/<频道key>_YYYY-MM-DD.digest.txt，返回最新日期；无则返回 None。
+
+    v1.30.55：正则原来写死 dtao_，导致 rao 频道 glob 到了 rao_*.digest.txt 却
+    被正则过滤掉、/repush 最新 永远找不到 rao 日报。改为按 channel_key 动态匹配。
+    """
+    key = channel_key(cfg)
     out_dir = os.path.join(HERE, cfg.get("output_dir", "exports"))
-    files = glob.glob(os.path.join(out_dir, "%s_*.digest.txt" % channel_key(cfg)))
+    files = glob.glob(os.path.join(out_dir, "%s_*.digest.txt" % key))
+    pat = re.compile(r"%s_(\d{4}-\d{2}-\d{2})\.digest\.txt$" % re.escape(key))
     dates = []
     for f in files:
-        m = re.search(r"dtao_(\d{4}-\d{2}-\d{2})\.digest\.txt$", f)
+        m = pat.search(f.replace("\\", "/"))
         if m:
             dates.append(m.group(1))
     return max(dates) if dates else None
@@ -5308,8 +5346,14 @@ def _daily_before_dt(day, now, tz):
 def main(args):
     cfg = load_config()
     apply_channel(cfg, getattr(args, "channel", None))
+    # v1.30.55：剥离 force/强刷/重导 开关，设为 cfg 标志供 _plan_digest 绕过本频道节流
+    extra, force_export = _strip_force(getattr(args, "extra", None))
+    args.extra = extra
+    cfg["_force_export"] = force_export
     log("===== %s 流水线启动 v%s（半自动 / 手动触发）====="
         % (channel_title(cfg), __version__))
+    if force_export:
+        log("本次为强制重新导出（force），忽略频道「%s」的 12h 节流" % channel_key(cfg))
     global _CFG
     _CFG = cfg
     tz = datetime.timezone(datetime.timedelta(hours=8))  # 默认东八区

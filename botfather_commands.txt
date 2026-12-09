@@ -1,5 +1,5 @@
-digest - 导出前一天并双推（可跟日期/多日）
-rao - RAO频道日报（/rao 昨日、/rao 日期；规则同 price-talk，数据独立）
+digest - 导出前一天并双推（可跟日期/多日；末尾加 force 强制重导）
+rao - RAO频道日报（/rao 昨日、/rao 日期；末尾加 force 强制重导，规则同 price-talk 数据独立）
 today - 导出并总结今天的聊天记录（00:00到现在）
 weekly - 生成本周周报
 community_today - 今日社区日报（dtt版，今日00:00→当前）

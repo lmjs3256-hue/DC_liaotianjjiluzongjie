@@ -277,14 +277,16 @@ def classify(text, nidx):
 
 # ---------------------------------------------------------------- 导出读取
 def _day_json_files(out_dir, day_str):
+    # v1.30.54：手动全量建档同时纳入 dtao_ / rao_ 两频道（条目自带 ch 字段区分来源）。
     files = []
-    for seq in (1, 2, 3, 4, 5):
-        p = os.path.join(out_dir, "dtao_%s.%d.json" % (day_str, seq))
-        if os.path.exists(p):
-            files.append(p)
-    legacy = os.path.join(out_dir, "dtao_%s.json" % day_str)
-    if os.path.exists(legacy):
-        files.append(legacy)
+    for prefix in ("dtao", "rao"):
+        for seq in (1, 2, 3, 4, 5):
+            p = os.path.join(out_dir, "%s_%s.%d.json" % (prefix, day_str, seq))
+            if os.path.exists(p):
+                files.append(p)
+        legacy = os.path.join(out_dir, "%s_%s.json" % (prefix, day_str))
+        if os.path.exists(legacy):
+            files.append(legacy)
     return files
 
 
@@ -292,12 +294,27 @@ def list_export_days(out_dir):
     days = []
     try:
         for fn in os.listdir(out_dir):
-            m = re.match(r"^dtao_(\d{4}-\d{2}-\d{2})(?:\.\d+)?\.json$", fn)
+            m = re.match(r"^(?:dtao|rao)_(\d{4}-\d{2}-\d{2})(?:\.\d+)?\.json$", fn)
             if m:
                 days.append(m.group(1))
     except Exception:
         pass
     return sorted(set(days))
+
+
+def _ch_of_src(src):
+    """从导出文件名推断频道精简标识：rao_*.json -> rao，其余（含老 dtao_*）-> price。
+
+    v1.30.54：档案要区分 price-talk / rao 两个频道的原话，避免 rao 原话被当成
+    price-talk 引用。导出文件名由 pipeline 按频道 key 生成，是最稳的来源。
+    """
+    base = os.path.basename(src or "")
+    return "rao" if base.startswith("rao_") else "price"
+
+
+def _ch_of_entry(e):
+    """兼容老条目：没有 ch 字段的一律视为 price（历史档案都来自 price-talk）。"""
+    return (e.get("ch") or "price") if isinstance(e, dict) else "price"
 
 
 def _entry(m, src, kind, via):
@@ -320,6 +337,7 @@ def _entry(m, src, kind, via):
         "zh": "",
         "react": sum(r.get("count", 0) for r in (m.get("reactions") or [])),
         "src": os.path.basename(src),
+        "ch": _ch_of_src(src),
         "kind": kind,
         "via": via,
     }
@@ -740,8 +758,16 @@ def build_md(arc, max_lines_per_day=400):
         head_line = ("> 建档时间：%s · 归档条目 **%d** 条（另有裸编号疑似提及 %d 条）"
                      "· 覆盖 **%s** · 涉及 **%d** 人"
                      % (arc.get("updated_at") or "—", st["strong"], st["weak"], span, st["people"]))
-        src_line = ("> 数据来源：Discord #price-talk 本地导出（`exports/dtao_*.json`）。"
-                    "档案**只搬运原话**、按消息真实时间排序，归属规则为编号/名称命中，未经模型判断或改写。")
+        # v1.30.54：来源行按档案里实际出现的频道动态生成，不再写死 price-talk。
+        _all = [e for es in (arc.get("days") or {}).values() for e in es] + \
+               [e for es in (arc.get("weak_days") or {}).values() for e in es]
+        _chs = sorted({_ch_of_entry(e) for e in _all}) or ["price"]
+        _ch_label = " / ".join("#price-talk" if c == "price" else ("#rao" if c == "rao" else "#"+c) for c in _chs)
+        _ch_files = " / ".join("exports/dtao_*.json" if c == "price" else
+                               ("exports/rao_*.json" if c == "rao" else "exports/%s_*.json" % c) for c in _chs)
+        src_line = ("> 数据来源：Discord %s 本地导出（`%s`）；每条原话带 `price`/`rao` 频道标识。"
+                    "档案**只搬运原话**、按消息真实时间排序，归属规则为编号/名称命中，未经模型判断或改写。"
+                    % (_ch_label, _ch_files))
     else:
         # 只有投研报告、还没有群聊归档的档案：别写成「0 条」让人以为档案是空的
         head_line = ("> 建档时间：%s · **本档案目前只有投研报告，尚无群聊归档**"
@@ -758,11 +784,14 @@ def build_md(arc, max_lines_per_day=400):
             hot = (" 🔥%d" % e["react"]) if e.get("react", 0) >= 3 else ""
             via = e.get("via") or ""
             tag = "" if via.startswith(("SN", "subnet")) else " `%s`" % via
+            # v1.30.54：精简频道标识，默认 price（老条目无 ch 字段）
+            ch_tag = " `%s`" % _ch_of_entry(e)
             zh = e.get("zh") or ""
             body = "「%s」" % _clip(e.get("text"), 600)
             if zh:
                 body += " → %s" % _clip(zh, 300)
-            lines.append("- **%s** **%s**%s%s：%s" % (e.get("time"), e.get("author"), hot, tag, body))
+            lines.append("- **%s** **%s**%s%s%s：%s"
+                         % (e.get("time"), e.get("author"), ch_tag, hot, tag, body))
         if len(entries) > max_lines_per_day:
             lines.append("- …（本日另有 %d 条，见 archive.json）" % (len(entries) - max_lines_per_day))
         lines.append("")

@@ -3209,6 +3209,9 @@ _RESEARCH_PROMPT_TMPL = (
     "1. 每条事实后面必须带来源标记：`[群聊 MM-DD]`、`[档案]`（引用档案里的历史投研结论时用）、"
     "`[taostats]`、`[bittensor.ai]`、`[dtaoscan]`、`[官网]`、`[GitHub]`、`[新闻]`、`[X]`、`[搜索]`；"
     "没标记的句子只能是分析判断，且必须以「判断：」开头。\n"
+    "1b. 本地档案每条原话带 `[price]` / `[rao]` 频道标识（分别指 Discord #price-talk 与 #rao）："
+    "引用时**必须按原话所属频道标注**，写成 `[群聊 MM-DD·rao]` 或 `[群聊 MM-DD·price]`，"
+    "不得把 rao 频道的发言当成 price-talk、也不得反过来；老条目无标识的按 price 处理。\n"
     "2. 数字必须来自输入原文，**禁止换算、禁止四舍五入改写、禁止补全缺失位**；抓不到就写「未获取」。\n"
     "3. 群聊里的传闻/猜测/玩笑**不得**写成事实：写成「群内有人称（MM-DD，谁）：…」。"
     "玩笑、反讽、假设句（if/imagine/假如）不算证据。\n"
@@ -3439,7 +3442,9 @@ def _arc_block(arc, days=14, cap_per_day=260):
         lines = []
         for e in ents:
             zh = ("  → " + e["zh"]) if e.get("zh") else ""
-            lines.append("- [%s] <%s>%s%s" % (e["time"], e["author"],
+            # v1.30.54：透出频道标识，避免 rao 原话被当成 price-talk 引用；老条目默认 price。
+            ch = e.get("ch") or "price"
+            lines.append("- [%s][%s] <%s>%s%s" % (e["time"], ch, e["author"],
                                               (" 🔥%d" % e["react"]) if e.get("react", 0) >= 3 else "",
                                               "：%s%s" % (e["text"].replace("\n", " ")[:400], zh)))
         out.append("【%s】%d 条\n%s" % (d, len(ents), "\n".join(lines)))
@@ -5021,7 +5026,7 @@ def build_input(arc, sources, meta, days=14, cap_per_day=260, prev_arc=None, tod
     body = ("\n===== 一、链上/数据站事实（抓取原文）=====\n" + _ext_block(sources, meta)
             + "\n\n===== 二、交叉验证矩阵（同指标多源并列）=====\n" + _consensus_block(build_consensus(sources)))
     if n:
-        body = ("\n===== 一、本地群聊档案（Discord #price-talk，按日分段、按时间升序）=====\n" + arc_txt
+        body = ("\n===== 一、本地群聊档案（Discord #price-talk / #rao，按日分段、按时间升序）=====\n" + arc_txt
                 + "\n\n===== 二、链上/数据站事实（抓取原文）=====\n" + _ext_block(sources, meta)
                 + "\n\n===== 三、交叉验证矩阵（同指标多源并列）=====\n" + _consensus_block(build_consensus(sources)))
     if inc_txt:

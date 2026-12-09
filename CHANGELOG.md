@@ -8,11 +8,21 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.53** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.54** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
 
 ---
+
+## v1.30.54 — 2026-12-10
+
+**rao 日报写子网档案（带频道来源字段） + 日报字数改软上限**
+
+- **背景**：用户 12-10 要求两件事——①「rao 日报也要写子网档案，可增加频道来源字段，精简标识用 price/rao 区分」；②「篇幅 1200 字不是严格限制，内容较多可适当放宽，不要精简太多漏掉关键信息」（起因是上期 rao 日报 1781 字被压到 1200，用户担心漏信息）。
+- **档案频道来源字段**：`subnet_archive._entry()` 新增 `ch` 字段，按导出文件名推断（`dtao_*`→`price`，`rao_*`→`rao`；老条目无字段默认 price）；`build_md()` 来源行按档案实际频道动态生成（`#price-talk / #rao` + 对应导出文件），每条原话行首带 `price`/`rao` 精简标识；`pipeline.py` 自动建档去掉 `channel_key(cfg)=="dtao"` 闸门，rao 与 price-talk 一样自动写档案；`subnet_archive._day_json_files()`/`list_export_days()` 手动全量建档同时纳入 `rao_*.json`。
+- **投研透出频道**：`subnet_research._arc_block()` 档案原话行加 `[price]`/`[rao]` 标识，`research_prompt()` 事实纪律新增 1b 条——引用必须按原话所属频道标 `[群聊 MM-DD·rao]`/`[群聊 MM-DD·price]`，不得互相错标。素材块标题改为「Discord #price-talk / #rao」。这样 rao 原话进投研时来源明确，不再有「错标成 price-talk 污染投研」的问题。
+- **字数软上限**：新增可配置 `digest_max_chars`（config.json / config.example.json 默认 1600，`P.digest_limit(cfg)` 读取，非法值回退 1600、下限 1200）。`SYSTEM_PROMPT`/`DEEPEN_HINT` 与反馈重总结提示词从「不超过 1200 字、写长了即不合格」改为「1600 软上限、信息优先、关键事实一条不漏、事件多就照实写长」；`generate_digest()`/`resummarize_with_feedback()` 的 `compress_digest` 上限改用 `digest_limit(cfg)`，日志同步；压缩机械兜底仍按传入 hi 收敛（不破坏「不超上限」的确定性）。1200→1600 让 rao 那类 1700-1800 字报告不再被过度压缩。
+- **回归**：新增 `test_archive_channel_and_softlimit_v13054.py` 30/30。
 
 ## v1.30.53 — 2026-12-10
 

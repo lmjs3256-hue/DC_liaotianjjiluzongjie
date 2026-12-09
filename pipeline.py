@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.53"
+__version__ = "1.30.54"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -1110,9 +1110,11 @@ SYSTEM_PROMPT = (
     "- 不要用 # 标题、不要用 > 引用（部分平台不渲染）。\n"
     "- 客观、不臆测、引用具体编号与名字。\n"
     "\n"
-    "【篇幅与精炼（务必遵守，写长了即不合格）】\n"
-    "- **只有字数上限，没有下限**：全文**不超过 1200 字**（含标点）。"
-    "**内容少就按少的写**——当天只有 3 件事，就写 3 条、300 字收工，"
+    "【篇幅与精炼（信息优先于字数，写长不算错）】\n"
+    "- **软上限、没有下限**：全文以 1600 字为参考上限（含标点，可用 config 的 digest_max_chars 调整）。"
+    "**字数不是硬指标，关键事实一条都不许漏**——当天事件/子网/人物表态多，就照实写长，"
+    "用户可以接受适当放宽；绝不为了卡字数删掉带 SN 编号、人名归属、质疑链、推文四要素的要点。\n"
+    "- **内容少就按少的写**——当天只有 3 件事，就写 3 条、300 字收工，"
     "不要为了「看起来完整」而稀释、铺陈、补背景。简洁 + 信息全 = 合格；长而稀 = 不合格。\n"
     "- 条数以「有几件事」为准，绝不凑数：一件事就一条，五件事就五条；"
     "把一件事拆成两三条、或把无关小事塞进「其他细节」，都算凑字数。\n"
@@ -1368,7 +1370,8 @@ DEEPEN_HINT = (
     "**不得新增「重点子网动向」「潜力观察」「布局建议」等任何额外小节**。"
     "在此结构内做更深入的分析：对「🔥 必读重点」补充更明确的判断与依据（谁说的、原文如何表述），"
     "把散落在各条消息里的同一事件合并成一条完整脉络；避免流水账式复述，聚焦结论与逻辑。"
-    "**长度仍受【篇幅与精炼】约束（上限 1200 字，没有下限），不要因为「更深入」而写长**。"
+    "**长度仍受【篇幅与精炼】约束（软上限 1600 字，没有下限），但信息优先——不要因为「更深入」而扩写废话，"
+    "也绝不为了卡字数删掉关键事实**。"
 )
 
 FEEDBACK_HINT = (
@@ -1417,7 +1420,7 @@ VERIFY_PROMPT = (
     "把「预期某人卖出」写成「其已卖出」。回应者的观点不得安到被回应者头上。\n"
     "\n【输出要求】只输出修正后的四个小节：🔥 必读重点 / 👥 重要人物观点 / 📎 其他细节 / 💡 一句话总结；"
     "第一行必须直接是正式板块标题，禁止「压缩后稿件/校对稿/修正稿」等阶段标签。"
-    "篇幅**不得超过 1200 字、且不得比初稿更长**（只有上限，没有下限；内容少就短）——纠错只能「改写或删除」，不许新增句子、不许补细节、不许加总结段；"
+    "篇幅以 1600 字为软上限、且不得比初稿更长（用户允许信息多时适当放宽；内容少就短）——纠错只能「改写或删除」，不许新增句子、不许补细节、不许加总结段；"
     "不要输出核对说明、不要写「已修改」之类的话；**不确定的内容宁可删除，也不要保留猜测**。"
 )
 
@@ -1537,6 +1540,18 @@ COMPRESS_PROMPT = (
 )
 
 
+def digest_limit(cfg):
+    """日报字数软上限（v1.30.54）：默认 1600，可用 config.digest_max_chars 覆盖。
+
+    用户明确「1200 字不是严格限制，内容较多可适当放宽，不要精简太多漏掉关键信息」。
+    这是软上限：模型/机械裁剪只在明显超限时收口，且带 SN 编号的独苗条目永不删。
+    """
+    try:
+        return max(1200, int((cfg or {}).get("digest_max_chars", 1600) or 1600))
+    except (TypeError, ValueError):
+        return 1600
+
+
 def compress_digest(cfg, digest, lo, hi, system_prompt=None, sanitize_fn=None, cut_hint=None,
                     rounds=2, pretrim=None):
     """字数上限闸门：**只限上限、不设下限**（用户明确要求）。
@@ -1626,7 +1641,7 @@ def trim_to_limit(digest, hi, log_fn=None):
     """代码层硬兜底：模型不肯删时，按「次要板块 → 条数 → 句子」机械裁剪到上限以内。
 
     存在原因：实测 compress_digest 让模型删两轮，它能把 1745 压到 1396 就停手
-    （第二轮直接原样返回），但上限是 1200。用户要的是「不超上限」，不是「尽量压」，
+    （第二轮直接原样返回），但上限是 digest_limit()（默认 1600）。用户要的是「不超上限」，不是「尽量压」，
     所以最后必须有一条不依赖模型的路径兜住。
 
     裁剪顺序（尽量保住信息骨架）：
@@ -1736,7 +1751,7 @@ def trim_to_limit(digest, hi, log_fn=None):
 
     # ---- 3) 最后一招：截断超长单条（按句切，保住前几句） ----
     # v1.30.21：`_TRIM_KEEP` 节（必读重点/一句话总结）也要能截长句，否则压缩模型跑偏
-    # （1374→2270 字）回退原稿后，这些节的长条一行都动不了，导致突破 1200 上限。
+    # （1374→2270 字）回退原稿后，这些节的长条一行都动不了，导致突破字数上限。
     # 但带 SN 编号的条目优先保——只有其它无编号长条都截完仍超限，才动编号条目，
     # 且每个编号条目至少留第一句（编号与主语通常在第一句）。
     if _nchars(rebuild()) > hi:
@@ -3464,7 +3479,7 @@ def generate_digest(cfg_i, text_block, system_prompt, items, tag=""):
             raise RuntimeError("%s模型连续两次未输出完整日报正文，拒绝推送" % tag)
     digest = polish_digest(cfg_i, text_block, digest)
     polished = digest                       # 完整稿备份：裁剪若把板块剪没，回退到这里
-    digest = compress_digest(cfg_i, digest, 0, 1200)
+    digest = compress_digest(cfg_i, digest, 0, digest_limit(cfg_i))
     digest = strip_report_meta(digest)
     if _is_meta_review(digest):
         log("%s压缩后输出的是核对说明/元说明（非日报正文），回退到未裁剪完整稿" % tag)
@@ -3486,10 +3501,11 @@ def generate_digest(cfg_i, text_block, system_prompt, items, tag=""):
     digest, _ = scrub_unsupported_links(digest, items)
     digest = finalize_daily_digest(digest, log=globals().get("log", print))
     n = len(re.sub(r"\s", "", digest or ""))
-    if n > 1450:
-        log("%s⚠️ 篇幅偏长：%d 字（上限 1200）" % (tag, n))
+    _lim = digest_limit(cfg_i)
+    if n > _lim:
+        log("%s⚠️ 篇幅偏长：%d 字（软上限 %d，信息多为先、适当放宽）" % (tag, n, _lim))
     else:
-        log("%s篇幅：%d 字（上限 1200，不设下限）" % (tag, n))
+        log("%s篇幅：%d 字（软上限 %d，不设下限）" % (tag, n, _lim))
     return digest
 
 
@@ -4673,10 +4689,9 @@ def run_one_day(cfg, after_dt, before_dt):
     # 3) 子网建档（自动，增量）：把本日导出里提到的子网写进各自档案。
     #    已建档的子网只做增量补充，新提到的子网自动建档 —— 无需任何 TG 指令。
     #    这里只对「今天这份导出涉及的文件」扫描，成本很低；失败绝不影响日报已推送的结果。
-    # v1.30.53：当前 subnet_archive 的档案来源行写死「Discord #price-talk / exports/dtao_*」，
-    # 新频道若也自动写入会把 rao 原话错标成 price-talk、污染投研引用。故只对 dtao 建档；
-    # rao 的导出与总结照常落盘，规则不变。要开放建档须先给档案加频道来源字段。
-    if items and cfg.get("archive_auto", True) and channel_key(cfg) == "dtao":
+    # v1.30.54：档案已加频道来源字段（条目 ch=price/rao，来源行按频道动态生成），
+    # rao 日报与 price-talk 一样自动写子网档案，投研引用时能看清原话来自哪个频道。
+    if items and cfg.get("archive_auto", True):
         try:
             import subnet_archive as SA
             todo = _day_json_files(cfg, day_str) if action.startswith("export") else list(sources)
@@ -5137,7 +5152,7 @@ def resummarize_with_feedback(cfg, day_str, feedback, targets=None):
             raise RuntimeError("反馈重总结连续两次未输出完整日报正文，拒绝推送（原报告未被覆盖）")
     digest = polish_digest(cfg, text_block, digest)
     polished = digest
-    digest = compress_digest(cfg, digest, 0, 1200,
+    digest = compress_digest(cfg, digest, 0, digest_limit(cfg),
                              sanitize_fn=lambda s: strip_length_tags(s))
     digest = strip_report_meta(digest)
     if _is_meta_review(digest):

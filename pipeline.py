@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.55"
+__version__ = "1.30.56"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -5301,6 +5301,108 @@ def research_qa(cfg, sn_arg, question, targets=None):
     return title, answer, rep.get("date")
 
 
+# ===== 针对已生成日报的问答（v1.30.56）=====
+# 用户 /retry 问「刚才的日报必读重点第一条，cats称const认可，表述是否正确？
+# const表态的原话是什么？」——这类提问针对的是**日报本身的表述**和**当天群聊原话**，
+# 答案在日报 + 群聊原文里，不在任何投研报告里。旧逻辑见数字 116 就走 SN116 报告问答，
+# 答非所问（问牛答马）。本函数只读当天日报原文 + 当天群聊实质消息作答，不重跑日报/投研。
+_DIGEST_QA_SYSTEM_PROMPT = """你是 Discord 群聊日报的问答助手。用户针对**某天已生成的日报**提问，请只基于下面提供的【日报原文】和【当天群聊原文】回答。
+
+硬性要求：
+1. 中文、简短、直接回答用户问的问题，不复述整份日报；
+2. **核对表述是否正确时，必须回到群聊原文逐字确认**：到底是谁说的、原话怎么讲。若日报把甲的话安到乙头上（张冠李戴）、或把转述写成当事人表态，明确指出「日报这条写错了：实际是 X 说的，原话是……」，并给出正确说法；
+3. **用户问某人的原话时**，照抄该人原话（英文原文保留，可附中文意思）并标出说话人；若当天群聊里**没有此人本人的表态原话**，必须明说「当天群聊里没有 X 本人的表态原话」，再列出实际是谁在转述（如 apparently / reportedly / 据称）、原话怎么讲——绝不把别人的转述当成当事人的原话；
+4. 严格区分「当事人本人表态」与「他人转述/推测」，区分肯定、否定、反问、玩笑；apparently / I think / seems 这类限定词要原样保留其不确定性；
+5. 只用给出的材料，不编造、不用外部知识补充；材料里没有就明说「日报和当天群聊里都没有提到」；
+6. 不要输出「根据材料 / 综上所述 / 以下回答」这类元说明，不加免责套话；
+7. **核查结论标记（必须输出，放最后一行）**：逐字对照后，若日报这条表述确实写错（张冠李戴/把转述写成当事人表态/原话不符），最后一行输出 `<<<CHECK:wrong>>>`；若日报表述正确、用户质疑不成立，最后一行输出 `<<<CHECK:right>>>`。此标记只供程序判断，回答正文里不要提到它。"""
+
+
+def digest_qa(cfg, question, day_str=None, targets=None):
+    """针对某天已生成日报的提问（表述核查、原话追问等）作答。
+
+    只读：当天日报 digest.txt + 当天群聊实质消息（与日报同一口径，含跨日去重），
+    一次 LLM 调用，不重跑日报/投研、不重新导出。返回 (title, answer, day)。
+
+    v1.30.56 规则（用户明确要求）：
+      - 核查结论为 right（日报正确、质疑不成立）→ 只输出解释，不重出日报；
+      - 核查结论为 wrong（日报确实写错）→ 回答后**自动重出一份日报**（按核查发现改写）。
+    模型在回答末行输出 <<<CHECK:right|wrong>>> 标记，这里剥离后据以决策，
+    标记不会出现在推送正文里。
+    """
+    out_dir = os.path.join(HERE, cfg.get("output_dir", "exports"))
+    if not day_str:
+        day_str = _latest_digest_date(cfg)
+    if not day_str:
+        raise RuntimeError("还没有已生成的日报，请先发 /digest 生成一次")
+    digest_path = os.path.join(out_dir, "%s_%s.digest.txt" % (channel_key(cfg), day_str))
+    if not os.path.exists(digest_path):
+        raise RuntimeError("%s 的日报文件不存在，无法问答：%s" % (day_str, digest_path))
+    with open(digest_path, encoding="utf-8") as fh:
+        digest_body = fh.read().strip()
+    if not digest_body:
+        raise RuntimeError("%s 的日报正文为空，无法问答" % day_str)
+
+    # 当天群聊原文：与日报同一口径（跨日去重 + 实质消息），保证原话可溯源
+    sources = [e["json"] for e in _day_exports(cfg, day_str)]
+    raw_lines = []
+    try:
+        exclude_ids = _overlap_ids_from_prev_day(cfg, day_str, log_fn=log)
+        items = merge_substantive(sources, exclude_ids=exclude_ids)
+        for _react, _t, _author, _content in items:
+            who = _display_name(_author, cfg) if _author else "?"
+            c1 = (_content or "").replace("\n", " ").strip()
+            if len(c1) > 600:
+                c1 = c1[:600] + "…"
+            raw_lines.append("[%s] %s：%s" % (_t, who, c1))
+    except Exception as e:
+        log("日报问答加载群聊原文异常（忽略，仅用日报作答）：%s" % e)
+    raw_block = "\n".join(raw_lines) if raw_lines else "（当天群聊原文不可用）"
+
+    log("日报问答：%s（%d 条群聊原文）回答：%s" % (day_str, len(raw_lines), (question or "")[:80]))
+    text_block = ("【用户问题】%s\n\n【%s 日报原文】\n%s\n\n"
+                  "【%s 当天群聊原文（按时间顺序，作者：原话）】\n%s" % (
+                      question, day_str, digest_body, day_str, raw_block))
+    raw_answer = (call_deepseek(cfg, text_block, system_prompt=_DIGEST_QA_SYSTEM_PROMPT) or "").strip()
+    if not raw_answer:
+        raise RuntimeError("模型未给出回答")
+    # 剥离核查结论标记：<<<CHECK:right>>>=日报正确只解释；<<<CHECK:wrong>>>=日报确实错要重出
+    m = re.search(r"<<<\s*CHECK\s*:\s*(right|wrong)\s*>>>", raw_answer, re.I)
+    verdict = (m.group(1).lower() if m else "right")
+    answer = re.sub(r"<<<\s*CHECK\s*:\s*(?:right|wrong)\s*>>>", "", raw_answer, flags=re.I).strip()
+    if not answer:
+        answer = raw_answer  # 极端情况下模型只输出标记，保底不空推
+    title = "🔍 日报问答（%s）" % day_str
+    want = [x.lower() for x in (["feishu", "tg"] if targets is None else targets)]
+    if cfg.get("push_enabled", True):
+        if "feishu" in want:
+            try:
+                push_feishu(cfg, title, answer)
+            except Exception as e:
+                log("飞书推送异常：%s" % e)
+        if "tg" in want:
+            try:
+                push_telegram(cfg, title, answer)
+            except Exception as e:
+                log("Telegram 推送异常：%s" % e)
+    else:
+        log("push_enabled=false，仅打印：\n%s" % answer)
+
+    # 规则：质疑成立（日报确实写错）→ 自动重出一份日报，按核查发现改写。
+    if verdict == "wrong":
+        log("日报核查结论：原日报确实写错，按规则自动重出一份日报（%s）" % day_str)
+        rewrite_fb = ("【日报核查确认原表述有误，必须改正重出】用户质疑：%s\n"
+                      "核查发现（按此改写，保留信息点、修正主体/措辞）：%s") % (question, answer)
+        try:
+            resummarize_with_feedback(cfg, day_str, rewrite_fb, targets=targets)
+            log("日报自动重出完成（%s）" % day_str)
+        except Exception as e:
+            log("日报核查后自动重出失败（不影响已推送的核查解释）：%s" % e)
+    else:
+        log("日报核查结论：日报表述正确，按规则只回答解释、不重出日报（%s）" % day_str)
+    return title, answer, day_str
+
+
 # 中文 / 英文「昨天 / 最新 / 今天」等别名，统一解析成具体日期，方便 TG 按钮与手输
 YESTERDAY_ALIASES = {"昨日", "昨天", "yesterday", "latest", "最新", "y"}
 TODAY_ALIASES = {"今日", "今天", "today", "t"}
@@ -5490,7 +5592,7 @@ if __name__ == "__main__":
     ap.add_argument("--channel", default="dtao", choices=_CHANNEL_KEYS,
                     help="选频道：dtao（默认，price-talk）/ rao；两频道的导出与状态完全隔离")
     ap.add_argument("mode", nargs="?", default="daily",
-                    choices=["daily", "weekly", "repush", "resummarize", "chat", "archive", "research", "research_qa", "wallet", "community", "community_confirm", "community_reconfirm", "tg_group", "gamma", "challenge", "emission"],
+                    choices=["daily", "weekly", "repush", "resummarize", "chat", "archive", "research", "research_qa", "digest_qa", "wallet", "community", "community_confirm", "community_reconfirm", "tg_group", "gamma", "challenge", "emission"],
                     help="daily=导出并推送（可跟日期，省略则前一天）；weekly=周报；"
                          "repush=仅补推已生成的日报（不重导/不重算）；"
                          "resummarize=按反馈重总结（日期 反馈内容 [tg|feishu]）；"
@@ -5498,6 +5600,7 @@ if __name__ == "__main__":
                          "archive=子网建档（[天数|日期…]，只读已有导出，按子网单独存档）；"
                          "research=子网投研（子网编号/名称 [天数] [tg|feishu]，读档案+全网交叉验证）；"
                          "research_qa=针对已生成投研报告问答（子网 问题 [tg|feishu]，只读报告原文，不重跑）；"
+                         "digest_qa=针对已生成日报问答（问题 [日期] [tg|feishu]，只读日报+当天群聊原文，核查表述/追原话）；"
                          "wallet=人工补录回购地址（子网 地址 [备注]，自动归档不会覆盖）；"
                          "community=Bittensor社区消息日报（dtt版）（[昨日|今日|日期] [nopush]，默认昨日；"
                          "取所选日00:00到当前，命令触发不定时；会话失效可用本地凭据自动续期）；"
@@ -5510,7 +5613,8 @@ if __name__ == "__main__":
                     help="daily: 一个或多个日期 YYYY-MM-DD；repush: 日期 [tg|feishu]（省略则双推）；"
                          "resummarize: 日期 反馈内容 [tg|feishu]；chat: [日期] [天数] [tg|feishu]；"
                          "archive: [天数 N 或 日期…]；research: 子网 [天数] [tg|feishu]；"
-                         "research_qa: 子网 问题 [tg|feishu]")
+                         "research_qa: 子网 问题 [tg|feishu]；"
+                         "digest_qa: 问题 [日期 YYYY-MM-DD] [tg|feishu]")
     args = ap.parse_args()
     try:
         if args.mode == "weekly":
@@ -5794,6 +5898,22 @@ if __name__ == "__main__":
                 raise RuntimeError("research_qa 问题为空")
             title, answer, rpt_day = research_qa(cfg, sn_arg, question, targets or None)
             log("报告问答完成：%s（报告 %s）" % (title, rpt_day))
+        elif args.mode == "digest_qa":
+            # 针对已生成日报的提问：只读日报原文+当天群聊原文作答，不重跑日报/投研
+            cfg = load_config()
+            rest = list(args.extra)
+            targets = []
+            while rest and rest[-1].lower() in ("feishu", "tg"):
+                targets.insert(0, rest.pop().lower())
+            day_str = None
+            if rest and re.match(r"^\d{4}-\d{2}-\d{2}$", rest[0]):
+                day_str = rest.pop(0)
+            question = " ".join(rest).strip()
+            if not question:
+                raise RuntimeError("digest_qa 需要问题，例如："
+                                   "python pipeline.py digest_qa \"cats称const认可，表述是否正确\"")
+            title, answer, qa_day = digest_qa(cfg, question, day_str, targets or None)
+            log("日报问答完成：%s（日报 %s）" % (title, qa_day))
         else:
             main(args)
     except BaseException as e:

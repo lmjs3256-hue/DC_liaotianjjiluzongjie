@@ -407,6 +407,8 @@ HELP = (
     "/retry 反馈内容 按你的意见/补充事实重总结并重推\n"
     "   例：/retry SN34 是宣布转型，不是跑路\n"
     "   可指定日期：/retry 2026-10-30 反馈内容\n"
+    "★ 问日报本身的表述/原话（「必读重点第一条…表述是否正确」「 Const 原话是什么」）\n"
+    "   → **对照当天日报原文+群聊原话回答**，不读投研报告、不重跑日报\n"
     "★ 提问式反馈（带问号/「是什么」+ 子网编号 + 近期做过投研）→ **只从那份报告里找答案**，\n"
     "   不重跑日报、不重做投研。例：/retry SN23日报里的phase 4是什么？\n"
     "   事实反馈（陈述句）仍是重做/重总结：「SN127 已改名为 Zils」→ 重做投研报告\n"
@@ -1877,6 +1879,68 @@ def run_report_qa(sn, question, chat_id):
     log("已启动报告问答：SN%d / %s" % (sn, question[:60]))
 
 
+# ===== /retry 针对日报本身的提问 → 日报问答（v1.30.56）=====
+# 事故：2026-12-10 /retry「刚才的日报，必读重点第一条，cats称const认可，表述是否正确，
+# const表态的原话是什么」被误判成 SN116 报告问答（句里有数字 116 + 疑问句 + SN116 近期
+# 有报告），跑去读投研报告答非所问。用户其实问的是日报表述对不对、Const 原话是什么，
+# 答案在日报 + 当天群聊原文里。这里把这类提问单独识别出来，走 digest_qa。
+# 判据（任一命中即可，且都明确指向「日报/日报板块/表述核查/原话追问」）：
+#   - 日报整体指针：刚才的日报/刚发的日报/这份日报/今天这张日报…；
+#   - 日报板块名：必读重点/一句话总结/重要人物观点/其他细节；
+#   - 表述核查类：表述是否正确/是不是写错/张冠李戴/原话是什么/谁说的。
+_DIGEST_QA_POINTER = (
+    r"刚才的?日报|刚发的?日报|刚推送的?日报|这份日报|这篇日报|这条日报|"
+    r"这(张|份|篇)日报|今天的?日报|今日的?日报|昨天的?日报|当日的?日报|"
+    r"上面(的)?日报|群里(那条|这份)?日报|每日日报"
+)
+_DIGEST_QA_SECTION = r"必读重点|一句话总结|重要人物观点|其他细节"
+_DIGEST_QA_VERIFY = (
+    r"表述是否正确|表述对不对|写得对不对|写错|写反|张冠李戴|搞反|"
+    r"原话是什么|原话是啥|原话|谁说的|谁讲的|是不是.*(说的|讲过)|"
+    r"是否认可|真的.*(认可|说过)|有没有说过"
+)
+
+
+def _is_digest_question(feedback, day=None):
+    """判断这条 /retry 反馈是不是「针对日报本身的表述/原话提问」。
+
+    返回 True 走日报问答（digest_qa）， False 交给后面的报告问答/投研/日报重总结。
+    必须是疑问句，且满足：日报指针 / 日报板块名 / 表述核查词 之一。
+    注意：单纯「SN23日报里 phase 4 是什么」是问投研报告内容，不含上述词，不会被这里抢走。
+    """
+    f = feedback or ""
+    if not re.search(_QA_QUESTION_WORDS, f):
+        return False
+    hit = bool(re.search(_DIGEST_QA_POINTER, f)) or \
+        bool(re.search(_DIGEST_QA_SECTION, f)) or \
+        bool(re.search(_DIGEST_QA_VERIFY, f))
+    if hit:
+        log("反馈指向日报本身的表述/原话提问，走日报问答（不读投研报告）")
+    return hit
+
+
+def _digest_qa_worker(question, chat_id, day=None):
+    """后台线程：针对已生成日报问答（独立子进程，用最新 prompt）。"""
+    args = ["digest_qa"]
+    if day:
+        args.append(day)
+    args.append(question)
+    try:
+        safe_send(chat_id, "🔍 收到，正在对照当天日报原文和群聊原话回答（不重跑日报/投研）…")
+        _run_pipeline_sync(args, chat_id)
+    except Exception as e:
+        log("日报问答失败：%s" % e)
+        try:
+            safe_send(chat_id, "❌ 日报问答失败：%s" % e)
+        except Exception:
+            pass
+
+
+def run_digest_qa(question, chat_id, day=None):
+    threading.Thread(target=_digest_qa_worker, args=(question, chat_id, day), daemon=True).start()
+    log("已启动日报问答：%s" % (question[:60]))
+
+
 def _research_sn_of_feedback(feedback, day=None, within_hours=72):
     """判断这条反馈针对的是不是某个子网的**投研报告**；是则返回 SN 编号。
 
@@ -2486,6 +2550,13 @@ def handle(text, chat_id, from_id=None, msg=None):
                           "例：/retry SN34 是团队宣布转型，不是跑路\n"
                           "    /retry 127 已改名为 Zils   ← 127 刚做过投研时，会重做投研报告\n"
                           "也可指定日期：/retry 2026-10-30 反馈内容")
+            return
+        # v1.30.56 事故：/retry「刚才的日报，必读重点第一条，cats称const认可，表述是否正确，
+        # const表态的原话是什么」被误判成 SN116 报告问答（句里有 116 + 疑问句 + 近期有报告），
+        # 跑去读投研报告答非所问。这类针对**日报表述/原话**的提问，优先走日报问答。
+        # 判据明确指向日报本身/板块名/表述核查，不会抢走「SN23日报里phase 4是什么」这类真报告问答。
+        if _is_digest_question(feedback, day):
+            run_digest_qa(feedback, chat_id, day)
             return
         # 提问型反馈（疑问句 + SN + 近期有投研报告）→ 只读那份报告回答问题。
         # v1.30.42 事故：用户刚做完 SN23 投研，/retry「SN23日报里提到的phase 4是什么？」

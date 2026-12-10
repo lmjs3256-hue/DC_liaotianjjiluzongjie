@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.56"
+__version__ = "1.30.57"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -1192,6 +1192,14 @@ SYSTEM_PROMPT = (
     "② 不得把「预期某人将卖出」写成「担忧其卖出」——主体和时态都不能丢；"
     "③ 原文是反问/玩笑/否定的，极性不得反转（nobody bought the dip 只能写「无人抄底」，不能写成「有人抄底」）；"
     "④ 回应者的观点不能安到被回应者头上；⑤ 不确定就写「原句未点名 SN41」，不许用「其/他/对方」跨句猜指代。\n"
+    "8e. **立场归属与转述（最高优先级，严防张冠李戴与观点反转）**：\n"
+    "① 写「某人 认可/支持/批准/点赞 某事」之前，必须确认这是**当事人本人**在原话里明确说的；\n"
+    "② 原文出现 apparently / 据说 / 显然 / I heard / someone said 等**第三方转述**，必须写成「**转述者**转述称当事人认可（未经当事人本人证实）」，"
+    "绝不能省略转述者、不能写成当事人本人表态、更不能安到第三人头上；\n"
+    "③ 写某人对某事的立场前，必须通读该人在该话题下的**全部原话**确认极性——本人明确反对/批评的，绝不能写成他认可/支持；\n"
+    "④ 当天频道内没有当事人本人表态原话的，必须明写「当天频道内没有当事人本人表态原话」，不得用第三方转述代替本人表态。\n"
+    "真实事故反例（严禁）：「Cats 称 Const 认可 SN116」是错的——Cats 本人原话「It's dumb on Const part.」「Const gotta be reasonable about this nonsense.」是强烈反对；"
+    "说 Const 认可的是 daanish/Pineapple/Xzistance，且全是 apparently（据说）转述，群里没有 Const 本人表态原话。\n"
     "9. **全文表述一致**：同一事实在「必读重点」「子网动向」「人物观点」等各小节中的定性必须一致，不得一处说「疑似跑路」、另一处说「已确认转型」。\n"
     "10. **宁可少写，不许补全**：信息不足时写「原文未提及」，绝不用推测填补空白；推测内容必须显式标注「（推测）」，且不得出现在「必读重点」里。\n"
     "11. **输出前自检**：逐条回看自己写的每一句，删除所有无法在原文找到依据的句子；"
@@ -1418,6 +1426,13 @@ VERIFY_PROMPT = (
     "发现「若/如果 + 指 + 其」「担忧其卖出」这类主语或指代不明的句子，必须回原文改成实名直陈句，"
     "不得原样保留。反问、玩笑、否定句核对极性，禁止把「无人抄底」写成「有人抄底」、"
     "把「预期某人卖出」写成「其已卖出」。回应者的观点不得安到被回应者头上。\n"
+    "9. **立场归属与转述（最高优先级，本次事故专项）**：逐条核对初稿里每句「某人 认可/支持/批准/点赞 某事」——"
+    "① 必须是**当事人本人**原话明确说的；若原文是 apparently / 据说 / 显然 / 某人称 等**第三方转述**，"
+    "必须改成「**转述者**转述称当事人认可（未经本人证实）」，不能写成当事人本人表态、更不能安到第三人头上；"
+    "② 通读当事人原话确认极性，本人明确反对/批评的绝不能写成他认可；"
+    "③ 频道内没有本人表态原话的，必须明写「没有本人表态原话」。"
+    "真实事故：初稿曾写「Cats 称 Const 认可 SN116」，但 Cats 本人说的是「It's dumb on Const part.」（强烈反对），"
+    "说 Const 认可的是 daanish/Pineapple/Xzistance 且都是 apparently 转述——这种张冠李戴必须纠正。\n"
     "\n【输出要求】只输出修正后的四个小节：🔥 必读重点 / 👥 重要人物观点 / 📎 其他细节 / 💡 一句话总结；"
     "第一行必须直接是正式板块标题，禁止「压缩后稿件/校对稿/修正稿」等阶段标签。"
     "篇幅以 1600 字为软上限、且不得比初稿更长（用户允许信息多时适当放宽；内容少就短）——纠错只能「改写或删除」，不许新增句子、不许补细节、不许加总结段；"
@@ -1511,6 +1526,82 @@ def polish_digest(cfg, text_block, draft, verify_prompt=None, sanitize_fn=None):
     except Exception as e:
         log("校对失败（保留初稿继续推送）：%s" % e)
         return draft
+
+
+# ----------------------------------------------------------------------------
+# 立场归属专项核查闸门（v1.30.57）
+# 事故背景：12-09 日报把「daanish/Pineapple/Xzistance 转述 Const 批准（apparently）」
+# 写成「Cats 称 Const 认可」——既张冠李戴（把强烈反对者 Cats 写成认可者），
+# 又把第三方「据说」转述写成当事人本人表态。常规校对轮 VERIFY_PROMPT 是「多目标混合」，
+# 注意力被数字/定性/语言等目标摊薄而漏过这类错误。
+# 这里用一次独立、100% 聚焦「谁对谁的立场 + 转述 vs 本人表态 + 极性」的核查：
+# 全对就返回短标记「核查通过」；有错就返回修订后的完整日报。
+# 任何异常（元说明/残篇/缩水/扩写/报错）一律保留原稿，绝不影响推送。
+# ----------------------------------------------------------------------------
+STANCE_VERIFY_PROMPT = (
+    "你是日报「立场归属」专项核查员，只做一件事：逐条核对日报正文里每个人物的立场判断，"
+    "看有没有把话安错人、把转述写成本人表态、把反对写成认可。别的事一律不管。\n"
+    "\n【原始聊天记录 + 待核查日报正文】见用户消息。\n"
+    "\n【逐条核对三件事】\n"
+    "1. **说话人对不对**：日报写「某人 认可/支持/批准/点赞/反对/批评 X」，回原文找到那句话，"
+    "确认说话人就是这个人。禁止把 A 的话安到 B 头上。\n"
+    "2. **本人表态还是第三方转述**：原文出现 apparently / 据说 / 显然 / 某人称 / I heard 等转述，"
+    "日报必须写成「**转述者**转述称 X（未经本人证实）」，不能写成当事人本人已表态。"
+    "特别注意：有人说「某人批准了」不等于当事人本人说过或明确表态。\n"
+    "3. **极性对不对**：通读当事人当天全部原话，确认他到底是认可还是反对。"
+    "强烈反对/批评的人绝不能被写成认可/支持；反问、玩笑、否定句不得反转。\n"
+    "\n【真实事故反例（这类错误必须抓出来改正）】\n"
+    "错误写法：「Cats 称 Const 认可 SN116」。\n"
+    "原文事实：Cats 本人说的是「It's dumb on Const part.」「Const gotta be reasonable about this nonsense.」"
+    "（强烈反对）；说 Const 认可的是 daanish/Pineapple/Xzistance，且都是 apparently（据说）转述；"
+    "当天频道里没有 Const 本人的表态原话。正确写法应点名转述者并标注「未经本人证实」，"
+    "并如实写出 Cats 本人强烈反对。\n"
+    "\n【输出规则（严格遵守）】\n"
+    "- 若逐条核对后**没有任何**主体/转述/极性错误：只输出「核查通过」四个字，不要输出别的。\n"
+    "- 若发现问题：输出**修正后的完整日报正文**（四个小节 + 全部要点照原样保留，只改错的那几句，"
+    "不新增事实、不删子网编号、不改结构），第一行直接是正式板块标题。\n"
+    "- 禁止输出「问题：/校对说明/发现 N 处错误/已修改」等任何元说明。\n"
+)
+
+_STANCE_PASS_WORDS = ("核查通过", "无错误", "无需修改", "没有错误", "无误", "pass")
+
+
+def stance_attribution_verify(cfg, text_block, draft, tag=""):
+    """立场归属专项核查：仅纠「主体安错人 / 转述写成本人表态 / 极性反转」三类错误。
+    返回 (digest, changed)；任何失败都 (原稿, False)，不影响推送。
+    config.stance_verify_pass=false 可关闭（默认开）。"""
+    if not draft or not cfg.get("stance_verify_pass", True):
+        return draft, False
+    try:
+        payload = text_block + "\n\n【待核查日报正文】\n" + draft
+        out = (call_llm(cfg, payload, system_prompt=STANCE_VERIFY_PROMPT, tries=2) or "").strip()
+        flat = re.sub(r"\s", "", out)
+        # 模型判定无需修改：只输出了短标记
+        if flat and len(flat) <= 24 and any(w in flat.lower() for w in _STANCE_PASS_WORDS):
+            log("%s立场归属专项核查：逐条核对无误" % tag)
+            return draft, False
+        if _is_meta_review(out) or not _looks_like_daily_body(out):
+            log("%s立场归属专项核查输出异常（元说明/残篇），保留原稿" % tag)
+            return draft, False
+        fixed = sanitize_digest(out)
+        base = len(re.sub(r"\s", "", draft))
+        n = len(re.sub(r"\s", "", fixed))
+        min_n = max(200, int(base * 0.6))
+        if n < min_n:
+            log("%s立场归属专项核查稿缩水（%d 字 / 初稿 %d 字），保留原稿" % (tag, n, base))
+            return draft, False
+        # 立场纠错的修正稿天然更长（「某人认可」要改写成「多人转述、未经本人证实、本人其实反对」），
+        # 故扩写上限单独放宽到 1.8 倍；同时用绝对字数上限（日报软上限的 1.5 倍）防止模型跑飞。
+        cap = min(base * 1.8, digest_limit(cfg) * 1.5) if base else digest_limit(cfg) * 1.5
+        if n > cap:
+            log("%s立场归属专项核查稿异常扩写（%d 字 / 初稿 %d 字 / 上限 %d），保留原稿"
+                % (tag, n, base, cap))
+            return draft, False
+        log("%s立场归属专项核查：已按原文修正主体/转述/极性（%d→%d 字）" % (tag, base, n))
+        return fixed, True
+    except Exception as e:
+        log("%s立场归属专项核查失败（保留原稿继续推送）：%s" % (tag, e))
+        return draft, False
 
 
 COMPRESS_PROMPT = (
@@ -3478,7 +3569,8 @@ def generate_digest(cfg_i, text_block, system_prompt, items, tag=""):
         if not _looks_like_daily_body(digest):
             raise RuntimeError("%s模型连续两次未输出完整日报正文，拒绝推送" % tag)
     digest = polish_digest(cfg_i, text_block, digest)
-    polished = digest                       # 完整稿备份：裁剪若把板块剪没，回退到这里
+    digest, _ = stance_attribution_verify(cfg_i, text_block, digest, tag=tag)  # v1.30.57 立场归属专项核查
+    polished = digest                       # 完整稿备份（已过立场核查）：裁剪若把板块剪没，回退到这里
     digest = compress_digest(cfg_i, digest, 0, digest_limit(cfg_i))
     digest = strip_report_meta(digest)
     if _is_meta_review(digest):
@@ -5183,6 +5275,7 @@ def resummarize_with_feedback(cfg, day_str, feedback, targets=None):
         if not _looks_like_daily_body(digest):
             raise RuntimeError("反馈重总结连续两次未输出完整日报正文，拒绝推送（原报告未被覆盖）")
     digest = polish_digest(cfg, text_block, digest)
+    digest, _ = stance_attribution_verify(cfg, text_block, digest, tag="反馈重总结")  # v1.30.57 立场归属专项核查
     polished = digest
     digest = compress_digest(cfg, digest, 0, digest_limit(cfg),
                              sanitize_fn=lambda s: strip_length_tags(s))

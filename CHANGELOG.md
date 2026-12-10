@@ -8,11 +8,20 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.56** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.57** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
 
 ---
+
+## v1.30.57 — 2026-12-10
+
+**立场归属专项核查：杜绝「观点完全相反 / 张冠李戴」，日报生成后自动纠错**
+
+- 事故：12-09 日报写「Cats 称 Const 认可 SN116」，但 Cats 本人原话是强烈反对（「It's dumb on Const part.」），说 Const 认可的是 daanish/Pineapple/Xzistance 且均为 apparently 转述——用户若不了解 Cats 言论即被误导。
+- 源头：`SYSTEM_PROMPT` 新增 8e「立场归属与转述」硬规则（写「某人认可」必须是本人原话；第三方转述须点名转述者并标「未经本人证实」；反对者不得写成认可者；无本人原话须明写），内置本次事故反例；`VERIFY_PROMPT` 校对轮同步加第 9 条专项。
+- 闸门：新增 `stance_attribution_verify()`——日报生成后、推送前独立核查每条立场表述的主体/转述/极性，抓到错误返回修正稿；元说明/残篇/缩水/扩写/报错/开关关闭一律软回退原稿，不影响推送。接入 `generate_digest` 与 `resummarize_with_feedback` 两条路径。
+- 测试：新增 `test_stance_attribution_v13057.py` 23/23；全量 61/61 通过。
 
 ## v1.30.56 — 2026-12-10
 

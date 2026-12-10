@@ -60,7 +60,8 @@ draft = ("**🔥 必读重点**\n" + "\n".join("- 第%d条：某人称某子网�
 good = ("**🔥 必读重点**\n- 修正后的一条：Fish 说没人抄底；cicada 回应："
         "如果 Fish 指的是 SN41，可能是大家预期 5gurle 卖掉剩余 Alpha，"
         "且流动性只在少数交易者和机器人间轮转。\n" + "\n".join(
-            "- 第%d条补充：某人称某子网有进展，原文另有细节说明。" % i for i in range(8)))
+            "- 第%d条补充：某人称某子网有进展，原文另有细节说明。" % i for i in range(8))
+        + "\n\n**👥 重要人物观点**\n- **Fish**：称没人抄底，cicada 回应预期卖盘。")
 orig_llm = P.call_llm
 calls = []
 try:

@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.58"
+__version__ = "1.30.59"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -1587,10 +1587,14 @@ def polish_digest(cfg, text_block, draft, verify_prompt=None, sanitize_fn=None):
             return draft
         n = len(re.sub(r"\s", "", fixed))
         base = len(re.sub(r"\s", "", draft))
+        # v1.30.59：初稿自身畸形超长（>软上限2倍）时 base 不可信——12-10 rao/dtt
+        # 事故初稿是 15918 字英文草稿，用它*0.45 当门槛会把 3165 字的正常校对稿
+        # 误判为「缩水」而丢弃，让错误初稿逃过纠错。此时改用绝对下限 200。
+        sane_base = base <= digest_limit(cfg) * 2
         # 下限只防「校对把稿子删成残篇」，与「不设字数下限」不冲突：
         # 用户要的是不注水，不是允许整篇丢内容。所以门槛设在初稿的 45%，
         # 低于这个比例多半是模型砍掉了整节内容，属于失败而非精简。
-        min_n = max(200, int(base * 0.45))
+        min_n = max(200, int(base * 0.45)) if sane_base else 200
         if n < min_n:
             # kimi-k3.1-pro 实测有过校对轮只回十几个字（如「无需修改」），
             # 直接保留初稿等于放弃纠错。先用更明确的指令重试一次，仍失败才回退。
@@ -1610,8 +1614,13 @@ def polish_digest(cfg, text_block, draft, verify_prompt=None, sanitize_fn=None):
             except Exception as e2:
                 log("校对重试失败（保留初稿）：%s" % e2)
                 return draft
-        if base and n > base * 1.08:
+        if sane_base and base and n > base * 1.08:
             log("校对稿变成 %d 字（初稿 %d 字），超过 8%% 视为扩写跑偏，保留初稿" % (n, base))
+            return draft
+        # v1.30.59：校对稿自己也要过正文闸门。畸形超长初稿若被「缩水保护」让位给
+        # 一份英文思考草稿校对稿，绝不能收——必须两边都是健康中文日报。
+        if not _looks_like_daily_body(fixed):
+            log("校对稿未过正文闸门（中文占比/思考草稿），保留初稿")
             return draft
         log("校对完成：数字/人物-子网归属/定性/英文/歧义 已按原文复核（%d 字）" % n)
         return fixed
@@ -1678,13 +1687,17 @@ def stance_attribution_verify(cfg, text_block, draft, tag=""):
         fixed = sanitize_digest(out)
         base = len(re.sub(r"\s", "", draft))
         n = len(re.sub(r"\s", "", fixed))
-        min_n = max(200, int(base * 0.6))
+        # v1.30.59：初稿畸形超长时 base 不可信（同 polish_digest），相对门槛会
+        # 把健康核查稿误判缩水/超限而丢弃，故改用绝对门槛。
+        sane_base = base <= digest_limit(cfg) * 2
+        min_n = max(200, int(base * 0.6)) if sane_base else 200
         if n < min_n:
             log("%s立场归属专项核查稿缩水（%d 字 / 初稿 %d 字），保留原稿" % (tag, n, base))
             return draft, False
         # 立场纠错的修正稿天然更长（「某人认可」要改写成「多人转述、未经本人证实、本人其实反对」），
         # 故扩写上限单独放宽到 1.8 倍；同时用绝对字数上限（日报软上限的 1.5 倍）防止模型跑飞。
-        cap = min(base * 1.8, digest_limit(cfg) * 1.5) if base else digest_limit(cfg) * 1.5
+        cap = (min(base * 1.8, digest_limit(cfg) * 1.5)
+               if sane_base and base else digest_limit(cfg) * 2.5)
         if n > cap:
             log("%s立场归属专项核查稿异常扩写（%d 字 / 初稿 %d 字 / 上限 %d），保留原稿"
                 % (tag, n, base, cap))
@@ -2687,6 +2700,21 @@ def _looks_like_daily_body(text):
     """
     s = re.sub(r"\s", "", text or "")
     if len(s) < 150:
+        return False
+    # v1.30.59 事故（12-10 rao/dtt）：kimi-k3.1-pro 输出 15918 字英文思考草稿
+    # （"I'll respond with the Chinese daily digest..." / "Potential output structure:"），
+    # 因自言自语中提到「必读重点/一句话总结」混过旧闸门，被原样推送飞书+TG 6 分片。
+    # 日报是中文稿，中文占比正常 45%+；思考草稿只有 8%。低于 28% 一律判非正文。
+    zh = len(re.findall(r"[\u4e00-\u9fff]", s))
+    if zh < len(s) * 0.28:
+        return False
+    # 思考草稿的自检式英文短语（模型在规划怎么写，不是在写日报）；命中 2 条即判非正文。
+    # 这些短语正常日报正文不会出现（日报里的英文是群聊原话，不是"我要如何写"的自述）。
+    head = (text or "")[:400].lower()
+    think_marks = ("i'll respond", "i will respond", "should analyze", "should structure",
+                   "should include", "should have all", "potential output structure",
+                   "i have ", "i need to", "should be ", "could be ", "must include")
+    if sum(1 for m in think_marks if m in head) >= 2:
         return False
     marks = ("必读重点", "重要人物观点", "人物观点", "其他细节", "一句话总结")
     return sum(1 for w in marks if w in s) >= 2

@@ -8,11 +8,21 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.57** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.58** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
 
 ---
+
+## v1.30.58 — 2026-12-10
+
+**Discord 频道纳入群总结命令，改走 dtt 接口取数（免 token 封号风险）+ token 应急提示**
+
+- 背景：dtt 管理接口 `/api/group-messages/groups` 现在含 2 个 Discord 频道（`🪙｜price-τalk` / `0・rao・🏛`）。用 Discord user token 导出有封号风险，dtt 接口无此风险。
+- 选群：`/群消息`、`/tg群` 分步选群从 4 个 TG 群扩为 4 TG + 2 Discord 频道（price-talk/rao）；选中 Discord 频道走 pipeline 日报链路（`daily --dtt --channel dtao|rao`），**总结规则/后处理/落档/推送与 `/digest`、`/rao` 单独采集完全一致**，只是数据源换成 dtt；TG 群仍走原 `tg_group` 链路。
+- 后端：新增 `export_via_dtt()`——从 dtt 群消息库拉该频道消息、转成 DCE 兼容 JSON（复用 extract_substantive/提示词/立场核查/子网档案全链路）。`author` 形如「username,备注:xxx」，dtt 采集机器人给所有人统一加「备注:b-上传dtt」标记，解析时跳过取真实用户名，避免人名合并。
+- 应急：dtt 接口异常/CDP 未就绪/登录失效时明确报错并提示手动 `/rao`、`/digest` 走 token 应急，不自动切换（用户选择「失败即提示手动」）。
+- 测试：新增 `test_dtt_discord_channel_v13058.py` 35/35；更新 `test_tg_group_v125.py` 键盘断言；全量 62/62。真实 dtt 导出验证拉到 rao 101 条消息。
 
 ## v1.30.57 — 2026-12-10
 

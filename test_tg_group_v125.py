@@ -116,9 +116,12 @@ import tg_listener as L
 kb = L._tgg_group_keyboard()
 rows = kb["inline_keyboard"]
 datas = [b["callback_data"] for row in rows for b in row]
-check("群键盘4群+全部+取消", len(datas) == 6, datas)
+# v1.30.58：键盘扩为 4 TG 群 + 2 Discord 频道 + 全部 + 取消 = 8（原为 4 群共 6 项）
+check("群键盘含4TG+2Discord+全部+取消", len(datas) == 8, datas)
 check("群回调 data 格式", all(d.startswith("tggrp:") for d in datas), datas)
 check("含具体群ID", "tggrp:8116469191" in datas, datas)
+check("含 Discord 频道 rao", "tggrp:1230665820859007039" in datas, datas)
+check("含 Discord 频道 price-talk", "tggrp:1341812134807343114" in datas, datas)
 kb2 = L._tgg_day_keyboard()
 d2 = [b["callback_data"] for row in kb2["inline_keyboard"] for b in row]
 check("日期键盘昨日/今日/取消", d2 == ["tgday:yesterday", "tgday:today", "tgday:cancel"], d2)

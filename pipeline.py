@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.57"
+__version__ = "1.30.58"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -660,8 +660,100 @@ def export_via_api(cfg, token, channel, after_date, before_date, out_json):
     if not out:
         log("提示：该区间 API 返回 0 条消息，请确认日期与频道是否有发言")
 
+def _dtt_author_name(raw):
+    """dtt group-messages 的 author 形如「username,备注:备注名」。
+    显示名取备注名优先（与 Discord 单独采集的 nickname 优先一致）。
+    但 dtt 采集机器人给所有 Discord 用户统一加了「备注:b-上传dtt」——这是上传标记、
+    不是真实用户名，必须跳过取回逗号前的 username，否则全群人名会被合并成一个。"""
+    s = str(raw or "").strip()
+    if not s:
+        return "?"
+    username = s.split(",", 1)[0].strip() or "?"
+    m = re.search(r",备注\s*[:：]\s*(.+)$", s)
+    note = m.group(1).strip() if m else ""
+    # 上传机器人的统一标记：视为无备注，取真实用户名
+    if note and "上传dtt" not in note and not note.startswith("b-"):
+        return note
+    return username
+
+
+def export_via_dtt(cfg, channel, after_dt, before_dt, out_json):
+    """dtt 导出后端（v1.30.58）：从 dtt 管理员群消息库拉指定 Discord 频道当天的消息，
+    转成 DCE 兼容 JSON（与 export_via_api 同格式），让后续过滤/总结/落档/推送
+    全部复用单独采集那一套逻辑。避免 Discord user token 的封号风险。
+
+    - channel: Discord 频道 ID（config.channels.<key>.channel_id）
+    - after_dt/before_dt: 北京时间自然日边界 [起点, 终点)，内部转毫秒
+    - 失败抛 RuntimeError，由 run_export 转成「请手动 /rao、/digest 应急」提示，不自动切 token。
+    """
+    import community_fetch as CF
+    start_ms = int(after_dt.timestamp() * 1000)
+    end_ms = int(before_dt.timestamp() * 1000)
+    args = {"start": start_ms, "end": end_ms, "groupIds": [str(channel)],
+            "limit": 100, "maxPages": 60}
+    log("dtt 后端导出：频道 %s（北京时间 %s → %s），从 dtt 群消息库拉取…"
+        % (channel, after_dt.strftime("%m-%d %H:%M"), before_dt.strftime("%m-%d %H:%M")))
+
+    if not CF.cdp_available(cfg):
+        raise RuntimeError(
+            "dtt 取数所需的真人 Edge CDP 调试端口未就绪（端口 %s）——"
+            "dtt 接口/账号不可用时请用单独采集方式应急：/rao 或 /digest（token 导出）"
+            % CF._cdp_port(cfg))
+    try:
+        res = CF.cdp_group_messages(args, cfg=cfg, log=log)
+    except Exception as e:
+        raise RuntimeError(
+            "dtt 群消息接口取数失败（%s）——请用单独采集方式应急：/rao 或 /digest（token 导出）"
+            % str(e)[:160])
+    if res.get("authExpired"):
+        raise RuntimeError(
+            "dtt 账号登录已失效——请在真人 Edge 重新登录 dtt，或用单独采集方式应急："
+            "/rao 或 /digest（token 导出）")
+    if not res.get("ok"):
+        raise RuntimeError(
+            "dtt 群消息接口返回异常（%s）——请用单独采集方式应急：/rao 或 /digest（token 导出）"
+            % (res.get("apiError") or str(res)[:160]))
+
+    events = [e for e in (res.get("events") or [])
+              if str(e.get("groupId")) == str(channel)]
+    events.sort(key=lambda e: e.get("occurredAt") or 0)
+    out = []
+    for e in events:
+        raw_author = e.get("author")
+        name = _dtt_author_name(raw_author)
+        sid = str(e.get("sourceId") or e.get("id") or "")
+        ts = e.get("occurredAt")
+        ts_iso = (datetime.datetime.fromtimestamp(ts / 1000, datetime.timezone.utc).isoformat()
+                  if ts else "")
+        out.append({
+            "id": sid,
+            "timestamp": ts_iso,
+            "content": e.get("content") or "",
+            "author": {"id": "", "name": name, "nickname": name},
+            "reactions": [],
+            "attachments": [],
+            "sourceUrl": e.get("sourceUrl") or "",
+            "source": "dtt",
+        })
+    os.makedirs(os.path.dirname(out_json), exist_ok=True)
+    with open(out_json, "w", encoding="utf-8") as f:
+        json.dump({"channel": {"id": str(channel), "backend": "dtt"}, "messages": out},
+                  f, ensure_ascii=False, indent=1)
+    log("dtt 后端导出成功：%s（%d 条消息，来源 dtt 群消息库，未用 Discord token）"
+        % (out_json, len(out)))
+    return out
+
+
 def run_export(cfg, after_dt, before_dt, out_json):
     day_str = after_dt.strftime("%Y-%m-%d")
+    # v1.30.58：dtt 后端——用 dtt 群消息库代替 Discord token 导出，避免封号风险。
+    # 触发条件：--dtt 标志（群总结命令选 Discord 频道时传）或 channels.<key>.backend=dtt 配置。
+    # 转换后写同格式 json，后续过滤/总结/落档/推送链路原样复用；/rao、/digest 不带标志仍走 token。
+    backend = str(cfg.get("dce_backend", "")).lower()
+    ch_cfg = (cfg.get("channels") or {}).get(channel_key(cfg)) or {}
+    if cfg.get("_backend_dtt") or backend == "dtt" or str(ch_cfg.get("backend", "")).lower() == "dtt":
+        export_via_dtt(cfg, str(cfg["channel_id"]), after_dt, before_dt, out_json)
+        return
     token = pick_discord_token(cfg)
     channel = str(cfg["channel_id"])
     backend = cfg.get("dce_backend", "docker").lower()
@@ -5545,10 +5637,15 @@ def main(args):
     extra, force_export = _strip_force(getattr(args, "extra", None))
     args.extra = extra
     cfg["_force_export"] = force_export
+    # v1.30.58：--dtt 标志——本次用 dtt 群消息库导出（群总结命令选 Discord 频道时用），
+    # 避免 Discord token 封号风险；不影响 /rao、/digest 的 token 应急路径。
+    cfg["_backend_dtt"] = bool(getattr(args, "dtt", False))
     log("===== %s 流水线启动 v%s（半自动 / 手动触发）====="
         % (channel_title(cfg), __version__))
     if force_export:
         log("本次为强制重新导出（force），忽略频道「%s」的 12h 节流" % channel_key(cfg))
+    if cfg["_backend_dtt"]:
+        log("本次导出后端：dtt 群消息库（不用 Discord token，规避封号风险）")
     global _CFG
     _CFG = cfg
     tz = datetime.timezone(datetime.timedelta(hours=8))  # 默认东八区
@@ -5684,6 +5781,9 @@ if __name__ == "__main__":
                     version="DTAO price-talk pipeline v%s" % __version__)
     ap.add_argument("--channel", default="dtao", choices=_CHANNEL_KEYS,
                     help="选频道：dtao（默认，price-talk）/ rao；两频道的导出与状态完全隔离")
+    ap.add_argument("--dtt", action="store_true",
+                    help="用 dtt 群消息库代替 Discord token 导出（避免封号风险，仅群总结命令选 Discord 频道时用；"
+                         "失败时手动 /rao、/digest 走 token 应急）")
     ap.add_argument("mode", nargs="?", default="daily",
                     choices=["daily", "weekly", "repush", "resummarize", "chat", "archive", "research", "research_qa", "digest_qa", "wallet", "community", "community_confirm", "community_reconfirm", "tg_group", "gamma", "challenge", "emission"],
                     help="daily=导出并推送（可跟日期，省略则前一天）；weekly=周报；"

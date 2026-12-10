@@ -55,6 +55,38 @@ GROUP_LABELS = {
 def group_label(gid, fallback=""):
     """groupId → 展示名（未登记则回退到传入值）。"""
     return GROUP_LABELS.get(str(gid), fallback or str(gid))
+
+
+# v1.30.58：两个 Discord 频道也纳入「群总结」选群命令，但走 pipeline 日报链路
+# （--channel dtao/rao，数据源用 dtt 后端），规则与单独采集完全一致。
+# 这里只登记「选群 UI 展示名 → channel key」，不并入 DEFAULT_GROUP_IDS
+# （全群 TG 日报仍只总结那 4 个 TG 群）。
+DISCORD_CHANNELS = {
+    "1230665820859007039": {"key": "rao", "label": "🏛 0・rao・🏛（Discord）",
+                            "channel": "1230665820859007039"},
+    "1341812134807343114": {"key": "dtao", "label": "🪙 price-talk（Discord）",
+                            "channel": "1341812134807343114"},
+}
+
+
+def is_discord_channel(gid):
+    """选群 ID 是否为走 pipeline 日报链路的 Discord 频道，返回其配置 dict 或 None。"""
+    return DISCORD_CHANNELS.get(str(gid))
+
+
+def selectable_groups():
+    """选群 UI 的有序列表：[(gid, label, is_discord)]——4 个 TG 群 + 2 个 Discord 频道。"""
+    out = [(gid, GROUP_LABELS[gid], False) for gid in DEFAULT_GROUP_IDS]
+    out += [(gid, info["label"], True) for gid, info in DISCORD_CHANNELS.items()]
+    return out
+
+
+def select_label(gid, fallback=""):
+    """选群展示名（TG 群与 Discord 频道通用）。"""
+    gid = str(gid)
+    if gid in DISCORD_CHANNELS:
+        return DISCORD_CHANNELS[gid]["label"]
+    return GROUP_LABELS.get(gid, fallback or gid)
 # 服务端 limit 封顶 100
 PAGE_LIMIT = 100
 # 单日单群最多翻多少页（100 条/页，60 页=6000 条，足够覆盖最活跃群单日量级）

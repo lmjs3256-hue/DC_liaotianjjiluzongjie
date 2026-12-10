@@ -351,9 +351,11 @@ HELP = (
     "     /社区重推                        ← 按已确认结论重推确认版（不重新取数/不调AI）\n"
     "     确认后该结论会被投研和确认版日报引用。\n"
     "💬 /tg群、/群消息 TG群消息日报（dtt管理员群消息库，独立日报）：\n"
-    "   /tg群（裸命令）     ← 两步：①回执 4 群按钮选群 ②再选「昨日/今日」→生成后推送\n"
-    "   /tg群今日          取今日4个活跃群聊天，严格相关筛选后按群总结，飞书+TG双推\n"
+    "   /tg群（裸命令）     ← 两步：①回执选群（4个TG群 + 🪙price-talk/🏛rao两个Discord频道）②选「昨日/今日」→推送\n"
+    "   /tg群今日          取今日4个活跃TG群聊天，严格相关筛选后按群总结，飞书+TG双推\n"
     "   /tg群 2026-11-20   也可带日期；末尾加 nopush 只生成不推送\n"
+    "   选中 Discord 频道（price-talk/rao）时改用 dtt 接口取数、不用 Discord token（无封号风险），\n"
+    "   总结规则/落档/推送与 /digest、/rao 单独采集完全一致；dtt 异常时用 /rao、/digest 走 token 应急。\n"
     "   总结含：话题(标SN)/人物/观点三段式；转发的推特链接会抓正文核实后再提炼\n"
     "   （与 /社区 关键词日报完全隔离：这是群的原始聊天，只留SN/专名/关键人物相关）\n"
     "🤖 /模型 大模型平台切换（档案名不区分大小写：sn53/sn28；旧名 engy=sn53）：\n"
@@ -897,9 +899,9 @@ def _tgg_flow_active(chat_id):
 
 
 def _tgg_group_keyboard():
-    """第 1 轮：4 群 + 全部 + 取消。"""
-    rows = [[{"text": TGF.GROUP_LABELS[gid], "callback_data": "tggrp:" + gid}]
-            for gid in TGF.DEFAULT_GROUP_IDS]
+    """第 1 轮：4 个 TG 群 + 2 个 Discord 频道 + 全部 + 取消（v1.30.58）。"""
+    rows = [[{"text": label, "callback_data": "tggrp:" + gid}]
+            for gid, label, _is_dc in TGF.selectable_groups()]
     rows.append([{"text": "📊 全部 4 群", "callback_data": "tggrp:all"},
                  {"text": "❌ 取消", "callback_data": "tggrp:cancel"}])
     return {"inline_keyboard": rows}
@@ -915,19 +917,19 @@ def _tgg_day_keyboard():
 
 
 def _tgg_prompt(chat_id):
-    """裸命令回执第 1 轮：抛出 4 个群组可选项。"""
+    """裸命令回执第 1 轮：抛出 4 个 TG 群 + 2 个 Discord 频道（v1.30.58）。"""
     _TGG_FLOW[str(chat_id)] = {"step": "group", "gid": None, "ts": time.time()}
-    lines = ["💬 第 1 步：请选择要总结的 TG 群（点按钮，5 分钟内有效）："]
-    for i, gid in enumerate(TGF.DEFAULT_GROUP_IDS, 1):
-        lines.append("  %d️⃣ %s" % (i, TGF.GROUP_LABELS[gid]))
-    lines.append("  点「全部 4 群」维持原样；也可直接回复序号 1-4 / 群名。")
+    lines = ["💬 第 1 步：请选择要总结的群（点按钮，5 分钟内有效）："]
+    for i, (gid, label, _is_dc) in enumerate(TGF.selectable_groups(), 1):
+        lines.append("  %d️⃣ %s" % (i, label))
+    lines.append("  点「全部 4 群」总结全部 TG 群；也可直接回复序号 / 群名。")
     safe_send(chat_id, "\n".join(lines), markup=_tgg_group_keyboard())
 
 
 def _tgg_ask_day(chat_id, gid=None):
     """第 2 轮：选定群后，回执「昨日/今日」让用户选时间范围。"""
     _TGG_FLOW[str(chat_id)] = {"step": "day", "gid": gid, "ts": time.time()}
-    label = TGF.group_label(gid) if gid else "全部 4 群"
+    label = TGF.select_label(gid) if gid else "全部 4 群"
     safe_send(chat_id,
               "🗓 第 2 步：【%s】已选中，请选择总结哪天的消息：\n"
               "  点「昨日」/「今日」，或回复 昨日 / 今日 / 具体日期（如 2026-11-20）。" % label,
@@ -935,13 +937,23 @@ def _tgg_ask_day(chat_id, gid=None):
 
 
 def _tgg_run(chat_id, gid=None, day="昨日"):
-    """真正触发单群（gid 非空）或全群总结，day 走 pipeline 的日期别名解析。"""
+    """真正触发单群（gid 非空）或全群总结，day 走 pipeline 的日期别名解析。
+    v1.30.58：选中 Discord 频道（price-talk / rao）时改走 pipeline 日报链路
+    （--channel dtao/rao，数据源 dtt 后端），规则与单独采集完全一致；TG 群仍走 tg_group。"""
     _tgg_flow_clear(chat_id)
-    label = TGF.group_label(gid) if gid else "全部 4 群"
+    label = TGF.select_label(gid) if gid else "全部 4 群"
     day_txt = {"yesterday": "昨日", "today": "今日"}.get(day, day)
-    args = ["tg_group", day_txt] + ([gid] if gid else [])
-    start_msg = ("💬 收到，正在总结【%s】%s的群消息，生成完毕后推送（飞书 + TG）…"
-                 % (label, ("「%s」" % day_txt)))
+    dc = TGF.is_discord_channel(gid) if gid else None
+    if dc:
+        # Discord 频道：走 pipeline 日报（--dtt 用 dtt 后端），与 /rao、/digest 同一套规则/落档/推送
+        args = ["daily", "--dtt", "--channel", dc["key"], day_txt]
+        start_msg = ("🪙 收到，正在用 dtt 接口总结【%s】%s的记录（无需 Discord token），"
+                     "规则与单独采集一致，生成完毕后推送（飞书 + TG）…"
+                     % (label, ("「%s」" % day_txt)))
+    else:
+        args = ["tg_group", day_txt] + ([gid] if gid else [])
+        start_msg = ("💬 收到，正在总结【%s】%s的群消息，生成完毕后推送（飞书 + TG）…"
+                     % (label, ("「%s」" % day_txt)))
     # 不在入队瞬间发「正在总结」——排队时那条会和「已排队」自相矛盾。
     # 交给 run_pipeline：立即执行 or 从队列拉起时才发。
     run_pipeline(args, chat_id, quiet=True, start_msg=start_msg)
@@ -987,8 +999,8 @@ def _tgg_callback(cq, chat_id, from_id, allowed_users):
             _ack("已选全部 4 群，请选日期")
             _tgg_ask_day(chat_id, None)
             return True
-        if val in TGF.GROUP_LABELS:
-            _ack("已选 %s，请选日期" % TGF.GROUP_LABELS[val])
+        if val in TGF.GROUP_LABELS or val in TGF.DISCORD_CHANNELS:
+            _ack("已选 %s，请选日期" % TGF.select_label(val))
             _tgg_ask_day(chat_id, val)
             return True
         _ack("无效选项")
@@ -1024,18 +1036,20 @@ def _tgg_flow_consume(text, chat_id):
         return False
 
     if st.get("step") == "group":
-        if low in ("全部", "all", "5", "全群"):
+        selectable = TGF.selectable_groups()  # 4 个 TG 群 + 2 个 Discord 频道（v1.30.58）
+        if low in ("全部", "all", str(len(selectable) + 1), "全群"):
             _tgg_ask_day(chat_id, None)
             return True
-        if low.isdigit() and 1 <= int(low) <= len(TGF.DEFAULT_GROUP_IDS):
-            _tgg_ask_day(chat_id, TGF.DEFAULT_GROUP_IDS[int(low) - 1])
+        if low.isdigit() and 1 <= int(low) <= len(selectable):
+            _tgg_ask_day(chat_id, selectable[int(low) - 1][0])
             return True
-        for gid in TGF.DEFAULT_GROUP_IDS:
-            name = TGF.GROUP_LABELS[gid].lower()
+        for gid, label, _is_dc in selectable:
+            name = label.lower()
             if low and (low in name or name in low):
                 _tgg_ask_day(chat_id, gid)
                 return True
-        safe_send(chat_id, "请回复 1-4 选群、5 全部，或点上方按钮；发 /取消 退出。")
+        safe_send(chat_id, "请回复 1-%d 选群、%d 全部，或点上方按钮；发 /取消 退出。"
+                  % (len(selectable), len(selectable) + 1))
         return True
 
     # 第 2 轮：日期
@@ -1479,6 +1493,21 @@ def _run_pipeline_sync(args, chat_id):
         if args and args[0] in ("community", "tg_group"):
             # v1.30.7：回执按真实推送日志说话——空报告没推送就绝不能说「已推送」。
             safe_send(chat_id, _daily_receipt(out, args))
+            return
+        if args and args[0] == "daily" and "--dtt" in args:
+            # v1.30.58：群总结命令选 Discord 频道——明确回执「dtt 取数、无 token 风险」，
+            # 与 /rao、/digest 的 token 应急路径区分开。
+            _ch = args[args.index("--channel") + 1] if "--channel" in args else ""
+            _label = "RAO" if _ch == "rao" else "price-talk"
+            _stat = ""
+            _m = re.search(r"过滤后保留实质消息\s*(\d+)\s*条", out)
+            if _m:
+                _stat = "\n📊 当日实质消息 %s 条" % _m.group(1)
+            safe_send(chat_id, "✅ %s 日报已生成并推送（飞书 + TG）\n"
+                      "🛡 本次用 dtt 群消息接口取数，未用 Discord token（无封号风险）；"
+                      "总结规则与单独采集一致%s\n"
+                      "dtt 异常时可用 /rao 或 /digest 走 token 应急。"
+                      % (_label, _stat))
             return
         if args and args[0] == "community_confirm":
             mc = re.search(r"社区冲突人工确认完成：\s*(\S+)\s+SN(\d+)\s+(已核实|已推翻)", out)

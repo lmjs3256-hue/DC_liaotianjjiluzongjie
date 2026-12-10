@@ -14,6 +14,8 @@
 """
 import datetime
 import json
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -23,6 +25,7 @@ API_BASE = "https://api.taostats.io"
 _TZ8 = datetime.timezone(datetime.timedelta(hours=8))
 _PAGE = 200          # taostats 单页上限
 _MAX_PAGES = 20      # 防失控：单个端点最多翻 20 页（4000 行）
+_API_RETRIES = 4     # taostats 429 限流重试次数（v1.30.60）
 _U64MAX = 18446744073709551615
 # runtime 493（2026-11-20）把 Gamma 付费从 spender 扣款改为客户 hotkey 自签；
 # 只用于报告里标注数据截止时间，不做跨机制字段混算。
@@ -41,7 +44,12 @@ def _log(fn, msg):
 # 取数
 # ---------------------------------------------------------------------------
 def _api_get(cfg, path, params=None, log=None):
-    """GET 一个 Gamma 端点。必带 User-Agent（实测无 UA 返回 403）；复用 pipeline 代理。"""
+    """GET 一个 taostats 端点。必带 User-Agent（实测无 UA 返回 403）；复用 pipeline 代理。
+
+    v1.30.60：429 限速自动等待重试（discord _api_fetch 同款退避）。
+    taostats 免费/共享 key 的 429 很常见，旧版直接抛 HTTPError，
+    被 challenge_intel._rows 吞成空列表 → 门槛分母缺失 → 误报「0 个挑战」。
+    """
     key = str((cfg or {}).get("taostats_api_key") or "").strip()
     if not key:
         raise RuntimeError("未配置 taostats_api_key，无法查询 Gamma 情报")
@@ -53,11 +61,37 @@ def _api_get(cfg, path, params=None, log=None):
         "User-Agent": "Mozilla/5.0",
     })
     P._CFG = cfg                      # net_open 的代理策略读这个全局
-    raw = P.net_open(req, timeout=30, url=url)
-    obj = json.loads(raw.decode("utf-8"))
-    if not isinstance(obj, dict):
-        raise RuntimeError(" Gamma 接口返回格式异常")
-    return obj
+    last = None
+    for i in range(_API_RETRIES):
+        try:
+            raw = P.net_open(req, timeout=30, url=url)
+            obj = json.loads(raw.decode("utf-8"))
+            if not isinstance(obj, dict):
+                raise RuntimeError("taostats 接口返回格式异常")
+            return obj
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code in (401, 403):
+                raise RuntimeError("taostats API 拒绝访问（HTTP %s）：taostats_api_key 无效或额度不足" % e.code)
+            if e.code != 429:
+                raise
+            wait = 2.0 * (2 ** i)     # 2s / 4s / 8s / 16s
+            try:
+                body = e.read().decode("utf-8", "replace")
+                obj = json.loads(body)
+                if isinstance(obj, dict) and obj.get("retry_after"):
+                    wait = float(obj["retry_after"])
+            except Exception:
+                pass
+            wait = min(max(wait, 1.0), 30.0)
+            _log(log, "taostats %s HTTP 429 限流，等待 %.1fs 重试（第 %d/%d 次）"
+                 % (path, wait, i + 1, _API_RETRIES))
+            time.sleep(wait)
+        except Exception as e:
+            last = e
+            if i + 1 < _API_RETRIES:
+                time.sleep(1.5)
+    raise RuntimeError("taostats %s 连续 %d 次请求失败：%s" % (path, _API_RETRIES, last))
 
 
 def _api_all(cfg, path, params=None, log=None):

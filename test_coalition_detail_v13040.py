@@ -32,7 +32,7 @@ LOCKS = [400000, 550000, 450000]   # 故意乱序，合计 1.4M > 门槛，验�
 
 
 def api_single(lock_count):
-    def fake(cfg, path, params=None):
+    def fake(cfg, path, params=None, log=None):
         if path == "/v1/subnets/conviction":
             x = [
                 {"netuid": 74, "hotkey": HOT, "coldkey": ADDRS[i % len(ADDRS)],

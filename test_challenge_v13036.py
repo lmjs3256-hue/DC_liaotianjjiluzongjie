@@ -77,7 +77,7 @@ H74OWNER = "5F3sa2TJAWMqDhXG6jhV4N8ko9pwzeMrfrWvDNsFhwYR"
 H18 = "5H18Challenger00000000000000000000000000000000001"
 
 
-def fake_api_all(cfg, path, params=None):
+def fake_api_all(cfg, path, params=None, log=None):
     if path == "/v1/subnets/conviction":
         locks = [
             # SN74：8 个 coldkey 联合锁到挑战 hotkey（coalition），锁总量 1.0M > 门槛
@@ -166,12 +166,16 @@ empty = C.format_report([])
 ck("当前无锁仓总量达门槛的治理权挑战" in empty, "空列表兜底")
 
 # 10) run_challenge 失败兜底（不抛异常）
+# v1.30.60：取数失败会降级到缓存快照，测失败路径需先把缓存指向不存在的临时文件
+_orig_cache_path = C._CACHE_PATH
+C._CACHE_PATH = "/nonexistent/challenge_cache_v13036_test.json"
 G._api_all = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("mock down"))
 try:
     bad = C.run_challenge({}, push=False, log=lambda s: None)
     ck(bad["ok"] is False and "失败" in bad["digest"], "取数失败返回错误报告")
 finally:
     G._api_all = orig
+    C._CACHE_PATH = _orig_cache_path
 
 # 11) pipeline / TG 命令注册
 import pipeline as P

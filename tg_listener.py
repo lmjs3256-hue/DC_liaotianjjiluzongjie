@@ -2356,12 +2356,21 @@ def handle(text, chat_id, from_id=None, msg=None):
         run_pipeline(args, chat_id, quiet=True)
     elif cmd in ("挑战", "治理挑战", "challenge", "conviction", "所有权"):
         # 链上治理权挑战（Conviction 所有权争夺，taostats 链上数据）。
-        # 裸命令直接查，列出有实质挑战的子网（发起/被挑战地址 + 预计易主时间）。
+        # 裸命令：列出有实质挑战的子网（发起/被挑战地址 + 预计易主时间）。
+        # /挑战 74：专项查 SN74，未达门槛也展示当前进度（锁仓/conviction/门槛/预计）。
         # 末尾加 nopush 只生成不推送。
         push_off = any(x.lower() in ("nopush", "--no-push") for x in parts[1:])
-        send_async(chat_id, "⚔️ 收到，正在查询链上治理权挑战（Conviction 所有权争夺）%s，稍等…"
-                   % ("（只生成不推送）" if push_off else "（生成后推送飞书 + TG）"))
-        args = ["challenge"] + (["nopush"] if push_off else [])
+        netuid = None
+        for x in parts[1:]:
+            m = re.fullmatch(r"(?:sn)?(\d{1,4})", x.strip().lower())
+            if m:
+                netuid = int(m.group(1))
+                break
+        scope = "SN%d 专项进度" % netuid if netuid is not None else "全网快照"
+        send_async(chat_id, "⚔️ 收到，正在查询链上治理权挑战（%s）%s，稍等…"
+                   % (scope, "（只生成不推送）" if push_off else "（生成后推送飞书 + TG）"))
+        args = ["challenge"] + ([str(netuid)] if netuid is not None else []) + \
+               (["nopush"] if push_off else [])
         run_pipeline(args, chat_id, quiet=True)
     elif cmd in ("排放", "排放比例", "排放分配", "emission"):
         # 子网排放比例分配查询（/排放 SN，如 /排放 50）：所有者/矿工/验证者三方比例。

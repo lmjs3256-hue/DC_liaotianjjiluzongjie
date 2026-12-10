@@ -24,13 +24,17 @@ def ck(cond, name, extra=""):
         print("FAIL: %s %s" % (name, extra))
 
 
-# 真实事故稿（英文思考草稿）
-BAD = ("exports/rao_2026-12-09.digest.txt")
-bad_text = open(BAD, encoding="utf-8").read() if os.path.exists(BAD) else (
+# 英文思考草稿样本：内联常量为准，不依赖可能被更正版覆盖的真实事故文件。
+# （2026-12-10 事故稿 rao_2026-12-09.digest.txt 已被中文更正版覆盖，不能再当 BAD 样本。）
+_ENGLISH_DRAFT = (
     "I'll respond with the Chinese daily digest strictly per instructions. "
     "Should analyze all messages, ensure full coverage. Potential output structure: "
     "**🔥 必读重点** ... Should include all mentioned 子网. Could be 3000+ Chinese chars. " * 30
 )
+BAD = "exports/rao_2026-12-09.digest.txt"
+_file_text = open(BAD, encoding="utf-8").read() if os.path.exists(BAD) else ""
+# 仅当文件确实仍是英文草稿（闸门拦得住）时才用它，否则用内联常量
+bad_text = _file_text if (not P._looks_like_daily_body(_file_text) and _file_text) else _ENGLISH_DRAFT
 # 正常中文日报样本：用真实健康日报，避免构造重复文本被 sanitize_digest 去重
 _GOOD_FILE = "exports/dtao_2026-12-09.digest.txt"
 GOOD = (open(_GOOD_FILE, encoding="utf-8").read()

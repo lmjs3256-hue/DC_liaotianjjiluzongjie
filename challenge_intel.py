@@ -40,6 +40,7 @@ import datetime
 import hashlib
 import json
 import math
+import os
 import re
 import urllib.request
 
@@ -59,6 +60,9 @@ _MAX_COALITION = 20                # 单个子网最多列多少个联合锁仓�
 _ACCOUNT_URL = "https://taostats.io/account/%s"   # taostats 单地址详情页（官方文档口径）
 _ADDR_HEAD = 4                     # 地址只显示前 4 位
 _ADDR_TAIL = 4                     # 地址只显示后 4 位
+_CACHE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "exports", "_challenge_cache.json")
+_CACHE_MAX_HOURS = 24              # 缓存最长有效期；超时后宁可报失败也不拿陈旧数据冒充
+_stale_cache_hours = None          # 本次报告是否来自缓存（小时数），format_report 读取
 
 
 def _num(v):
@@ -299,24 +303,94 @@ def _age_ok(registration_timestamp, log=None):
         return None
 
 
-def _rows(cfg, path, params=None, log=None):
+def _save_cache(locks, owners, pools, metrics):
+    """取数成功后落盘一份链上快照，供 429 限流时降级使用（v1.30.60）。"""
     try:
-        return G._api_all(cfg, path, params or {})[0]
+        payload = {
+            "ts": datetime.datetime.now(_TZ8).isoformat(),
+            "locks": locks, "owners": owners, "pools": pools, "metrics": metrics,
+        }
+        os.makedirs(os.path.dirname(_CACHE_PATH), exist_ok=True)
+        tmp = _CACHE_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False)
+        os.replace(tmp, _CACHE_PATH)
+    except Exception:
+        pass
+
+
+def _load_cache(log=None):
+    """读取最近一次成功快照；超过 24h 视为失效。返回 (locks, owners, pools, metrics, hours) 或 None。"""
+    global _stale_cache_hours
+    try:
+        with open(_CACHE_PATH, "r", encoding="utf-8") as f:
+            obj = json.load(f)
+        ts = datetime.datetime.fromisoformat(obj["ts"])
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=_TZ8)
+        hours = (datetime.datetime.now(_TZ8) - ts).total_seconds() / 3600.0
+        if hours < 0 or hours > _CACHE_MAX_HOURS:
+            if log:
+                log("治理权挑战缓存已过期（%.1f 小时前），不采用" % hours)
+            return None
+        if not obj.get("locks") or not obj.get("pools"):
+            return None
+        _stale_cache_hours = hours
+        if log:
+            log("⚠️ taostats 限流，改用 %.1f 小时前缓存快照（可能非最新，报告已标注）" % hours)
+        return (obj["locks"], obj.get("owners") or [], obj["pools"],
+                obj.get("metrics") or [], hours)
+    except Exception:
+        return None
+
+
+def _rows(cfg, path, params=None, log=None, required=False):
+    """取 taostats 端点。required=True 时失败/空数据抛错，避免静默降级成假「0 挑战」。
+
+    v1.30.60：pools 是 18% 门槛的分母，缺失时 threshold=0，全部子网被跳过，
+    旧版照常输出「0 个子网达门槛」，让人误以为挑战消失（12-10 429 事故）。
+    """
+    try:
+        rows = G._api_all(cfg, path, params or {}, log)[0]
     except Exception as e:
         if log:
             log("taostats %s 取数失败：%s" % (path, e))
+        if required:
+            raise RuntimeError("taostats %s 取数失败：%s（数据源限流或 key 额度不足，非「无挑战」）" % (path, e))
         return []
+    if required and not rows:
+        raise RuntimeError("taostats %s 返回空数据（限流或 key 额度不足，非「无挑战」）" % path)
+    return rows
 
 
-def collect(cfg, log=None):
-    """拉取并聚合链上数据，返回「有实质挑战」的子网列表（按达成比例降序）。"""
+def collect(cfg, log=None, netuid=None):
+    """拉取并聚合链上数据，返回「有实质挑战」的子网列表（按达成比例降序）。
+
+    v1.30.60：netuid 指定时做「专项查询」——只算该子网，且即使锁仓未达门槛也保留，
+    展示 conviction/锁仓总量/门槛/达成比例/预计时间，便于 /挑战 74 这类点对点查询。
+    """
+    targeted = netuid is not None
     P._CFG = cfg
-    locks = _rows(cfg, "/v1/subnets/conviction", {"order_by": "conviction", "order_dir": "desc"}, log)
-    owners = _rows(cfg, "/v1/subnets/owners", {}, log)
-    pools = _rows(cfg, "/v1/subnets/pools", {}, log)
-    metrics = _rows(cfg, "/v1/subnets/metrics", {}, log)
-    if not locks:
-        raise RuntimeError("taostats conviction 无数据（检查 taostats_api_key / 网络代理）")
+    # conviction / pools 是硬依赖：锁仓快照 + 门槛分母，缺一不可。
+    # owners / metrics 有兜底（is_owner_* 标志 + conviction 自锁行），缺失仅告警不阻断。
+    global _stale_cache_hours
+    _stale_cache_hours = None
+    try:
+        locks = _rows(cfg, "/v1/subnets/conviction", {"order_by": "conviction", "order_dir": "desc"}, log, required=True)
+        owners = _rows(cfg, "/v1/subnets/owners", {}, log)
+        pools = _rows(cfg, "/v1/subnets/pools", {}, log, required=True)
+        metrics = _rows(cfg, "/v1/subnets/metrics", {}, log)
+        _save_cache(locks, owners, pools, metrics)   # 成功取数即刷新快照
+    except RuntimeError as e:
+        # 429 限流不直接「消失」：24h 内有可用缓存则降级展示，并在报告显著标注。
+        cached = _load_cache(log)
+        if not cached:
+            raise
+        locks, owners, pools, metrics, hours = cached
+    if not owners and log:
+        log("⚠️ taostats owners 取数失败：owner 冷钱包改用 conviction 自锁标志兜底，精度下降")
+    if not metrics and log:
+        log("⚠️ taostats metrics 取数失败：注册时间/owner_hotkey 缺失，满 1 年判定不可用")
 
     # owners 端点是「所有权变更历史」：同一 netuid 有多条记录，API 返回顺序是
     # 新→旧（第一条是当前 owner，previous_owner 是旧 owner；后面是被换掉的历史记录）。
@@ -336,9 +410,14 @@ def collect(cfg, log=None):
         by_nid[r.get("netuid")].append(r)
 
     out = []
+    seen_target = False
     for nid, rs in by_nid.items():
         if not nid:                       # netuid 0 = root，不是子网
             continue
+        if targeted and _num(nid) != _num(netuid):
+            continue
+        if targeted:
+            seen_target = True
         owner = owner_by_nid.get(nid) or {}
         met = met_by_nid.get(nid) or {}
         pool = pool_by_nid.get(nid) or {}
@@ -374,7 +453,7 @@ def collect(cfg, log=None):
         protocol = _alpha(pool.get("subnet_protocol_alpha"))
         eligible = max(0.0, alpha_out - protocol)
         threshold = eligible * _GATE
-        if threshold <= 0:
+        if threshold <= 0 and not targeted:
             continue
 
         # 只算非 owner 的锁：
@@ -417,12 +496,12 @@ def collect(cfg, log=None):
         hot, top = max(agg.items(), key=lambda kv: kv[1]["conv"])
         # v1.30.37：只列锁仓总量已达门槛者。锁总量 < 门槛时，conviction 再成熟
         # 也只能趋近锁总量，永远过不了 18% 线，属于小额观察，不再占报告篇幅。
-        if top["mass"] < threshold:
+        if top["mass"] < threshold and not targeted:
             if log:
                 log("SN%d 锁仓总量 %.0f α 未达门槛 %.0f α，跳过" %
                     (nid, top["mass"], threshold))
             continue
-        if top["conv"] < max(_MIN_CONV_ALPHA, threshold * _MIN_GATE_RATIO):
+        if top["conv"] < max(_MIN_CONV_ALPHA, threshold * _MIN_GATE_RATIO) and not targeted:
             continue
 
         # 发起挑战地址：hotkey（conviction 落点）+ 出钱最多的 coldkey
@@ -453,7 +532,15 @@ def collect(cfg, log=None):
                             (datetime.datetime.now(datetime.timezone.utc) - t).total_seconds()) / 86400.0
             except Exception:
                 reg_days = None
-        eta_days, eta_note = _estimate(top, threshold, age_ok, reg_days)
+        if targeted and top["mass"] < threshold:
+            # 专项查询：锁仓总量不够门槛，明确告知需追加多少，而非隐藏
+            need = threshold - top["mass"]
+            eta_days, eta_note = None, ("锁仓总量 %.0f α 尚差 %.0f α 才达门槛，按当前锁仓无法易主，需追加锁仓"
+                                        % (top["mass"], need))
+        elif targeted and threshold <= 0:
+            eta_days, eta_note = None, "门槛数据缺失（pools 无该子网 alpha 数据），无法判定"
+        else:
+            eta_days, eta_note = _estimate(top, threshold, age_ok, reg_days)
 
         out.append({
             "netuid": int(nid),
@@ -476,13 +563,31 @@ def collect(cfg, log=None):
             "age_ok": _age_ok(reg, log),
             "registration": reg[:10] if reg else "",
             "perpetual": bool(top["perp_conv"] >= top["conv"] * 0.5),
+            "targeted": targeted,
+        })
+    if targeted and not seen_target:
+        # 该子网在 conviction 快照里没有任何锁仓记录（或只有 owner 自锁被过滤）——
+        # 返回占位项，让报告明确「SN74 当前无治理权挑战锁仓」，而不是空列表误导。
+        pool = pool_by_nid.get(netuid) or {}
+        eligible = max(0.0, _alpha(pool.get("alpha_out")) - _alpha(pool.get("subnet_protocol_alpha")))
+        out.append({
+            "netuid": int(netuid), "challenger_hotkey": "", "challenger_coldkey": "",
+            "challenger_owner_coldkey": "", "challenger_supporters": 0,
+            "challenger_ck_detail": [], "owner_hotkey": "", "owner_coldkey": "",
+            "conviction": 0.0, "locked_mass": 0.0, "threshold": eligible * _GATE,
+            "eligible_alpha": eligible, "ratio": 0.0, "eta_days": None,
+            "eta_note": "当前无任何治理权挑战锁仓记录（快照内无该子网的非 owner 锁仓）",
+            "age_ok": None, "registration": "", "perpetual": False, "targeted": True,
+            "no_lock": True,
         })
     # v1.30.47：批量反查每个挑战 hotkey 绑定的 coldkey（挑战成功后的新 owner coldkey）。
     # 走链上 Owner storage（权威），失败/查不到时留空，报告回退为「未获取」，不影响主流程。
-    if out:
-        owner_map = resolve_owner_coldkeys(cfg, [it["challenger_hotkey"] for it in out], log)
+    real_hotkeys = [it["challenger_hotkey"] for it in out if it.get("challenger_hotkey")]
+    if real_hotkeys:
+        owner_map = resolve_owner_coldkeys(cfg, real_hotkeys, log)
         for it in out:
-            it["challenger_owner_coldkey"] = owner_map.get(it["challenger_hotkey"], "")
+            if it.get("challenger_hotkey"):
+                it["challenger_owner_coldkey"] = owner_map.get(it["challenger_hotkey"], "")
     out.sort(key=lambda x: -x["ratio"])
     return out
 
@@ -516,14 +621,27 @@ def _estimate(top, threshold, age_ok, reg_days=None):
     return 0.0, "已达标，下个 epoch 生效"
 
 
-def format_report(items, now=None):
-    """生成可推送的中文报告（纯模板，不调模型、不编造）。"""
+def format_report(items, now=None, netuid=None):
+    """生成可推送的中文报告（纯模板，不调模型、不编造）。
+
+    netuid 指定时为专项查询：标题标注子网，规则行说明「未达门槛也展示进度」。
+    """
     now = now or datetime.datetime.now(_TZ8)
-    lines = [
-        "⚔️ 链上治理权挑战快照 · %s" % now.strftime("%Y-%m-%d %H:%M"),
+    headline = ("⚔️ SN%d 治理权挑战进度 · %s" % (netuid, now.strftime("%Y-%m-%d %H:%M"))
+                if netuid is not None else "⚔️ 链上治理权挑战快照 · %s" % now.strftime("%Y-%m-%d %H:%M"))
+    lines = [headline]
+    if _stale_cache_hours is not None:
+        _age = "刚刚" if _stale_cache_hours < 0.1 else "%.1f 小时前" % _stale_cache_hours
+        lines.append("⚠️ 数据源限流中，本报告为 %s 链上快照，非实时；地址/进度可能已变化" % _age)
+    lines += [
         "数据源：taostats conviction / owners / pools / metrics（链上快照）",
         "规则：子网满 1 年 + 单个 hotkey conviction > 18% eligible alpha → 下个 epoch 易主",
-        "仅列锁仓总量已达门槛的子网；已排除 owner 自身 hotkey/冷钱包自锁",
+    ]
+    if netuid is not None:
+        lines.append("专项查询：仅 SN%d，未达门槛也展示当前进度；已排除 owner 自身 hotkey/冷钱包自锁" % netuid)
+    else:
+        lines.append("仅列锁仓总量已达门槛的子网；已排除 owner 自身 hotkey/冷钱包自锁")
+    lines += [
         "预计时间按 MaturityRate≈43 天指数成熟估算（假设锁仓不变）；点地址看 taostats 详情",
         "术语：永续锁=锁定量冻结不衰减、conviction 持续增长至锁仓量（不可取回，可外推时间）；"
         "衰减锁=锁仓量随时间解锁、conviction 先升后降（无法外推）",
@@ -534,10 +652,24 @@ def format_report(items, now=None):
         return "\n".join(lines)
 
     for i, it in enumerate(items[:_MAX_SHOW], 1):
+        if it.get("no_lock"):
+            lines.append("1️⃣ SN%d  暂无治理权挑战锁仓记录" % it["netuid"])
+            lines.append("  %s" % it["eta_note"])
+            if it.get("threshold"):
+                lines.append("  当前门槛：%s α（eligible %s α × 18%%）——锁仓达到该线才会开始累积 conviction"
+                             % (_fmt(it["threshold"]), _fmt(it["eligible_alpha"])))
+            lines.append("")
+            lines.append("⚠️ 无锁仓即无挑战；若你看到过「逼近/预计易主」的历史报告，说明该子网锁仓已被撤回或快照口径变化。")
+            lines.append("详见 https://taostats.io/subnets/conviction")
+            return "\n".join(lines)
         lines.append("%d️⃣ SN%d  %s（挑战进度 %.1f%%）" %
                      (i, it["netuid"],
                       "🔴 已达标" if it["ratio"] >= 1 else ("🟠 逼近" if it["ratio"] >= 0.5 else "🟡 观察"),
                       it["ratio"] * 100))
+        if it.get("targeted"):
+            lines.append("  锁仓总量：%s α ｜ conviction：%s α ｜ 门槛：%s α（eligible %s α × 18%%）" %
+                         (_fmt(it["locked_mass"]), _fmt(it["conviction"]),
+                          _fmt(it["threshold"]), _fmt(it["eligible_alpha"])))
         lines.append("  挑战方 hotkey（联合锁仓目标）：%s" % _addr_link(it["challenger_hotkey"]))
         # v1.30.47：hotkey 绑定的 coldkey = 易主后的新 owner coldkey（链上 Owner storage 反查）
         lines.append("  挑战成功后新 owner coldkey（hotkey 绑定）：%s" %
@@ -597,15 +729,17 @@ def _fmt(v):
     return "%.0f" % v
 
 
-def run_challenge(cfg, push=True, log=None, now=None):
-    """主入口。返回 {ok, title, digest, items, error}。"""
+def run_challenge(cfg, push=True, log=None, now=None, netuid=None):
+    """主入口。netuid 指定时只查该子网的治理权挑战进度（未达门槛也展示）。"""
     P._CFG = cfg
     log = log or (lambda s: None)
     try:
-        items = collect(cfg, log)
-        digest = format_report(items, now)
-        title = "⚔️ 链上治理权挑战快照"
-        log("治理权挑战查询完成：%d 个子网锁仓总量达门槛" % len(items))
+        items = collect(cfg, log, netuid=netuid)
+        digest = format_report(items, now, netuid=netuid)
+        title = ("⚔️ SN%d 治理权挑战进度" % netuid if netuid is not None
+                 else "⚔️ 链上治理权挑战快照")
+        log("治理权挑战查询完成（%s）：%d 个子网" %
+            ("专项 SN%d" % netuid if netuid is not None else "全量", len(items)))
         if push:
             try:
                 P.push_feishu(cfg, title, digest)
@@ -621,5 +755,7 @@ def run_challenge(cfg, push=True, log=None, now=None):
         log("治理权挑战查询失败：%s" % e)
         return {"ok": False, "error": str(e),
                 "title": "⚠️ 链上治理权挑战查询失败",
-                "digest": "链上治理权挑战查询失败：%s\n请检查 taostats_api_key 与网络代理后重试。" % e,
+                "digest": ("链上治理权挑战查询失败：%s\n"
+                           "数据源 taostats 可能正在限流（HTTP 429）、key 额度不足或网络异常，请稍后重试。\n"
+                           "⚠️ 查询失败 ≠ 没有挑战，本次结果不可用，勿按「0 个挑战」解读。" % e),
                 "items": [], "kind": "challenge"}

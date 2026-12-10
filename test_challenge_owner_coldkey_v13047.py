@@ -80,7 +80,7 @@ finally:
 
 
 # --- 4) collect 批量填充 challenger_owner_coldkey + 衰减/永续明细 ---
-def fake_api_all(cfg, path, params=None):
+def fake_api_all(cfg, path, params=None, log=None):
     if path == "/v1/subnets/conviction":
         locks = [
             # 前两个永续，第三个衰减
@@ -145,7 +145,7 @@ for a in ADDRS + [NEW_OWNER_CK, HOT]:
     ck(a not in labels, "正文不暴露完整地址 %s" % a[:8])
 
 # --- 6) 单地址格式（老数据回退）仍正常 ---
-def fake_single(cfg, path, params=None):
+def fake_single(cfg, path, params=None, log=None):
     if path == "/v1/subnets/conviction":
         # 锁总量 700K > 门槛 ~644K，单地址衰减锁
         return [{"netuid": 74, "hotkey": HOT, "coldkey": ADDRS[0],

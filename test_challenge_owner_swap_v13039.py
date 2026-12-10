@@ -43,7 +43,7 @@ def make_locks():
 
 def api_meta_owner(met_owner):
     """构造 fake api_all：metrics 带/不带 owner 字段，owners 返回历史两条。"""
-    def fake(cfg, path, params=None):
+    def fake(cfg, path, params=None, log=None):
         if path == "/v1/subnets/conviction":
             x = make_locks(); return x, len(x)
         if path == "/v1/subnets/owners":

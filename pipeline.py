@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.59"
+__version__ = "1.30.60"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -6007,11 +6007,18 @@ if __name__ == "__main__":
                 log("Gamma 查询失败明细：%s" % res.get("error"))
         elif args.mode == "challenge":
             # 链上治理权挑战（Conviction 所有权争夺）。
-            # 用法：challenge [nopush]；nopush 只生成不推送。
+            # 用法：challenge [SN] [nopush]；带 SN 只查该子网（未达门槛也展示进度）；nopush 只生成不推送。
             import challenge_intel as CI
             cfg = load_config()
             push = not any(x.lower() in ("nopush", "--no-push") for x in args.extra)
-            res = CI.run_challenge(cfg, push=push, log=log)
+            rest = [x for x in args.extra if x.lower() not in ("nopush", "--no-push")]
+            netuid = None
+            for x in rest:
+                m = re.fullmatch(r"(?:sn)?(\d{1,4})", x.strip().lower())
+                if m:
+                    netuid = int(m.group(1))
+                    break
+            res = CI.run_challenge(cfg, push=push, log=log, netuid=netuid)
             if not res.get("ok"):
                 log("治理权挑战查询失败明细：%s" % res.get("error"))
         elif args.mode == "emission":

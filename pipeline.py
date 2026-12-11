@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.62"
+__version__ = "1.30.63"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -5837,7 +5837,7 @@ if __name__ == "__main__":
                          "research_qa: 子网 问题 [tg|feishu]；"
                          "digest_qa: 问题 [日期 YYYY-MM-DD] [tg|feishu]")
     args = ap.parse_args()
-    # v1.30.62：所有非 daily 模式同样需要 cfg。历史上 repush/resummarize 分支
+    # v1.30.62（v1.30.63 仅升号触发监听热重载，逻辑不变）：所有非 daily 模式同样需要 cfg。历史上 repush/resummarize 分支
     # 直接引用 cfg 却从未加载，导致 /retry 与 /repush 最新 直接 NameError。
     # 统一在这里加载并应用频道，避免各分支重复 load_config() 覆盖 --channel。
     try:

@@ -1831,10 +1831,14 @@ def _research_question_sn(feedback, day=None, within_hours=72):
     if not re.search(_QA_QUESTION_WORDS, f):
         return None
 
-    # 2) 排除「问/改日报本身」：明确指向日报 +（修改词 或 日报指针）
-    if re.search(_QA_DIGEST_POINTER, f) or (
-            re.search(r"日报|周报|总结", f) and re.search(_QA_DIGEST_FIX_WORDS, f)):
-        log("反馈指向日报本身，不走报告问答，交日报重总结/修改")
+    # 2) 排除「问/改日报本身」（v1.30.61 双保险）。
+    # 直接复用 _is_digest_question 的同一套判据，杜绝两处口径漂移——
+    # 否则「DTAO price-talk日报"…"上下文确认」在日报问答那没拦住，
+    # 就会因句里的 SN116 被这里误判成投研报告问答（12-11 事故根因）。
+    if _is_digest_question(feedback, day=None) or \
+            re.search(_QA_DIGEST_POINTER, f) or \
+            (re.search(r"日报|周报|总结", f) and re.search(_QA_DIGEST_FIX_WORDS, f)):
+        log("反馈指向日报本身，不走报告问答，交日报问答/重总结")
         return None
     _quoted = bool(re.search(r"[\"“「『][^\"”」』]{8,}[\"”」』]", f))
     _wording = bool(re.search(r"这句话|这句|表述|说法|不通|矛盾|读不懂|看不懂|歧义|张冠李戴|搞反", f))
@@ -1918,15 +1922,27 @@ def run_report_qa(sn, question, chat_id):
 #   - 日报板块名：必读重点/一句话总结/重要人物观点/其他细节；
 #   - 表述核查类：表述是否正确/是不是写错/张冠李戴/原话是什么/谁说的。
 _DIGEST_QA_POINTER = (
-    r"刚才的?日报|刚发的?日报|刚推送的?日报|这份日报|这篇日报|这条日报|"
+    r"刚才的?日报|刚发的?日报|刚生成的?日报|刚推送的?日报|这份日报|这篇日报|这条日报|"
     r"这(张|份|篇)日报|今天的?日报|今日的?日报|昨天的?日报|当日的?日报|"
-    r"上面(的)?日报|群里(那条|这份)?日报|每日日报"
+    r"上面(的)?日报|群里(那条|这份)?日报|每日日报|"
+    # v1.30.61：频道名 + 日报——用户惯用「DTAO price-talk日报 / rao日报」指频道日报，
+    # 此类几乎必然是核对日报表述，不是问子网投研报告。
+    r"(?i:price[- ]?talk|dtao|rao|dc|tg)\s*日报|群\s*日报|社区\s*日报|频道\s*日报"
 )
 _DIGEST_QA_SECTION = r"必读重点|一句话总结|重要人物观点|其他细节"
+# 强核查词：单独命中即可判日报问答（这些词几乎只在核对日报表述时用）。
 _DIGEST_QA_VERIFY = (
     r"表述是否正确|表述对不对|写得对不对|写错|写反|张冠李戴|搞反|"
     r"原话是什么|原话是啥|原话|谁说的|谁讲的|是不是.*(说的|讲过)|"
-    r"是否认可|真的.*(认可|说过)|有没有说过"
+    r"是否认可|真的.*(认可|说过)|有没有说过|"
+    # v1.30.61 事故：用户「DTAO price-talk日报"…" 上下文确认」。
+    r"上下文确认|原话确认|表述确认"
+)
+# 宽泛解释/核对动词：必须配合「日报指针 / 板块名 / 整句引用」才算日报问答，
+# 单独出现（如「SN23 phase4 是什么意思」）绝不能抢走真正的投研报告问答。
+_DIGEST_QA_SOFT = (
+    r"上下文|确认|核实|核对|这句|这段|什么意思|想表达|"
+    r"不清楚|看不懂|读不懂|解释一下|说明一下"
 )
 
 
@@ -1934,15 +1950,22 @@ def _is_digest_question(feedback, day=None):
     """判断这条 /retry 反馈是不是「针对日报本身的表述/原话提问」。
 
     返回 True 走日报问答（digest_qa）， False 交给后面的报告问答/投研/日报重总结。
-    必须是疑问句，且满足：日报指针 / 日报板块名 / 表述核查词 之一。
-    注意：单纯「SN23日报里 phase 4 是什么」是问投研报告内容，不含上述词，不会被这里抢走。
+    判定分两层（v1.30.61 结构性重写，防「枚举关键词」永远列不全导致反复问牛答马）：
+      强信号——日报指针（含「DTAO price-talk日报」这类频道名+日报）/ 板块名 / 强核查词；
+      弱信号——宽泛解释动词，但必须同时有日报指针、板块名或整句引用（≥8 字引号）。
+    真正的投研提问「SN23 phase4 是什么意思」既无日报指针也无引用/强核查词，不会被抢。
     """
     f = feedback or ""
-    if not re.search(_QA_QUESTION_WORDS, f):
+    pointer = bool(re.search(_DIGEST_QA_POINTER, f))
+    section = bool(re.search(_DIGEST_QA_SECTION, f))
+    strong = bool(re.search(_DIGEST_QA_VERIFY, f))
+    soft = bool(re.search(_DIGEST_QA_SOFT, f))
+    quoted = bool(re.search(r"[\"“「『][^\"”」』]{8,}[\"”」』]", f))
+    # 提问意图：疑问句 / 强核查词 / 引用整句+宽泛动词，都可构成提问
+    intent = bool(re.search(_QA_QUESTION_WORDS, f)) or strong or (quoted and soft)
+    if not intent:
         return False
-    hit = bool(re.search(_DIGEST_QA_POINTER, f)) or \
-        bool(re.search(_DIGEST_QA_SECTION, f)) or \
-        bool(re.search(_DIGEST_QA_VERIFY, f))
+    hit = pointer or section or strong or (soft and (pointer or quoted))
     if hit:
         log("反馈指向日报本身的表述/原话提问，走日报问答（不读投研报告）")
     return hit

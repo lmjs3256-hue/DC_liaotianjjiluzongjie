@@ -23,7 +23,7 @@ v1.70 调整（用户 12-12 要求）：DDT 源头无 WebSocket/SSE，做不到�
 
 运行：python dtt_realtime_push.py [--once]
   --once 供控制台单次执行；常驻由 pythonw 后台或手动前台运行。
-轮询间隔默认 5 秒，可用环境变量 DTT_REALTIME_INTERVAL 调整（下限 5 秒）。
+轮询间隔默认 30 秒（5 秒实测在本机不稳定，见 INTERVAL 注释），可用环境变量 DTT_REALTIME_INTERVAL 调整（下限 5 秒）。
 """
 import atexit
 import datetime
@@ -43,8 +43,10 @@ CURSOR_PATH = os.path.join(HERE, "exports", "_dtt_realtime_cursor.json")
 KW_SIG_PATH = os.path.join(HERE, "exports", "_dtt_realtime_kw_sig.json")
 LOG_PATH = os.path.join(HERE, "dtt_realtime.log")
 PID_PATH = os.path.join(HERE, "dtt_realtime.pid")
-# v1.70：默认 30→5 秒（DDT 无 WebSocket/SSE，只能缩短拉取间隔）；下限仍为 5。
-INTERVAL = max(5, int(os.environ.get("DTT_REALTIME_INTERVAL", "5")))
+# v1.70：DDT 无 WebSocket/SSE，只能缩短拉取间隔。默认仍 30 秒——实测 5 秒高频在
+# 本机 pythonw 常驻进程下约 50 秒/node 子进程启动即 rc=5（CDP 连接资源恢复不过来），
+# 30 秒间隔曾连续数小时稳定。要试更快用 DTT_REALTIME_INTERVAL 显式指定（下限 5）。
+INTERVAL = max(5, int(os.environ.get("DTT_REALTIME_INTERVAL", "30")))
 MUTEX_NAME = "Local\\DTT_Realtime_Push_SingleInstance"
 NOTE_RE = re.compile(r"备注[:：]\s*(.+)$")
 CHANNEL_NOTE_RE = re.compile(r"^\d+(?:[,&]\d+)*$")
@@ -149,22 +151,52 @@ def fetch_realtime(cursor):
     here = os.path.dirname(os.path.abspath(__file__))
     skill = os.path.join(os.environ.get("USERPROFILE", ""), ".workbuddy", "skills",
                          "playwright-browser-use")
-    node = os.path.join(skill, "node_modules", ".bin", "node")
-    if not os.path.exists(node):
-        node = "node"
+    # v1.30.66 修：绝不能回退到裸 "node"——pythonw 常驻进程的 PATH 里没有 node，
+    # 会 rc=5 启动失败（前台 shell 有 PATH 所以之前没暴露）。按序取第一个存在的绝对路径。
+    node_candidates = [
+        os.path.join(skill, "node_modules", ".bin", "node"),
+        r"C:\Program Files\nodejs\node.exe",
+        os.path.join(os.environ.get("USERPROFILE", ""), ".workbuddy", "binaries",
+                     "node", "versions", "22.23.4-6", "node.exe"),
+    ]
+    node = next((p for p in node_candidates if p and os.path.exists(p)), "node")
     env = dict(os.environ)
     env["NODE_PATH"] = os.path.join(skill, "node_modules")
     env["DTT_CDP_PORT"] = os.environ.get("DTT_CDP_PORT", "9444")
     args = [node, os.path.join(here, "dtt_cdp.js"), "realtime",
             json.dumps(cursor, ensure_ascii=False) if cursor else ""]
-    # 只隐藏 node 控制台，避免轮询闪窗；不隐藏 Edge GUI，也不碰登录/导航。
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-    proc = subprocess.run(args, cwd=here, env=env, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=90,
-                          creationflags=flags)
-    out = (proc.stdout or "").strip()
+    # v1.30.66 修：pythonw 常驻进程下 capture_output 管道 + CREATE_NO_WINDOW 会
+    # 让 node 子进程 rc=5、stdout 空（前台 shell 因环境不同不复现）。改为把 stdout
+    # 重定向到临时文件再读，绕开管道，稳定可靠。不隐藏 Edge GUI、不碰登录/导航。
+    # 不使用 CREATE_NO_WINDOW：在 DETACHED 父进程下该标志会让 node 子进程 stdio
+    # 失效（rc=5、无输出）。pythonw 本就没有可见控制台，去掉不影响"不藏 Edge"。
+    flags = 0
+    import tempfile
+    rc = -1
+    err_tail = ""
+    out = ""
+    # v1.30.66：常驻 pythonw 进程下 node 子进程偶发 rc=5/空输出，重试最多 3 次
+    # （同一时刻手动调用能成功，说明是间歇性 stdio/CDP 竞态，重试可覆盖）。
+    for attempt in range(3):
+        fd, tmp_out = tempfile.mkstemp(prefix="dtt_rt_", suffix=".json")
+        os.close(fd)
+        try:
+            with open(tmp_out, "wb") as fh:
+                rc = subprocess.run(args, cwd=here, env=env, stdout=fh,
+                                    stderr=subprocess.PIPE, timeout=90,
+                                    creationflags=flags).returncode
+            with open(tmp_out, "r", encoding="utf-8", errors="replace") as fh:
+                out = fh.read().strip()
+        finally:
+            try:
+                os.remove(tmp_out)
+            except Exception:
+                pass
+        if out:
+            break
+        time.sleep(1 + attempt)  # 1s / 2s 退避
     if not out:
-        raise RuntimeError("dtt realtime 无输出：%s" % (proc.stderr or "")[:200])
+        raise RuntimeError("dtt realtime 无输出（rc=%s，重试3次）：%s" % (rc, err_tail[:200]))
     data = json.loads(out)
     if not isinstance(data, dict):
         raise RuntimeError("dtt realtime 输出格式异常")

@@ -19,7 +19,7 @@
 **DDT 实时推送提速到 5 秒 + 只推 Const 本人 + 关键词按变化推**
 
 - 事实前提：只读调查确认 DDT 页面无 WebSocket/SSE（首页 250 资源、2 个 JS 均无 `WebSocket`/`EventSource`，CDP 监听 8 秒零推送帧，前端自身靠 setInterval 轮询）。源头没有推送通道，**做不到事件级真·实时**，只能缩短拉取间隔。
-- 默认间隔 30→5 秒：`DTT_REALTIME_INTERVAL` 默认改 5（仍可覆盖，下限 5）。控制台 `dtt_pushctl.py` 单次回执文案同步。
+- 间隔实测：DDT 无 WebSocket/SSE 做不到真·实时。曾试默认 5 秒，实测每个 pythonw 常驻进程稳定跑约 8-9 轮（~50 秒）后 node 取数子进程必 rc=5、stdout 空，直到重启进程（重试 3 次 / node 绝对路径 / 文件重定向 / PATH 清洗均无法根治；同时刻手动调用成功，属常驻进程特有的资源恢复问题）。**默认保持 30 秒**（曾连续数小时稳定），要试更快显式设 `DTT_REALTIME_INTERVAL`（下限 5）。
 - 事件只推 Const 本人：`is_const_event()` 复用 `community_digest._key_author_hit` 的名字边界正则但只针对 const 一人，const/consttt/const_reborn/`const@const_reborn` 命中，`constantly`/`5gurl`/`fish` 等不命中；正文提及不算本人事件。其余人物一律不推。
 - 关键词不再每轮推：`kw_signature()` + 本地 `exports/_dtt_realtime_kw_sig.json`，名单内容（id/name/groups）变化时才 POST `/api/social/keywords`，首轮推一次建基线，签名缺失/损坏视作变化。显著降低 8765 与 DDT 压力。
 - 边界不变：不登录/不注入凭证/不跳转/不导航/不藏 Edge/不自愈、单例、游标增量、开机自启、TG `/推送` 控制台全部保持。8765 两接口已接上（探测返回 422 字段校验，非 404）。

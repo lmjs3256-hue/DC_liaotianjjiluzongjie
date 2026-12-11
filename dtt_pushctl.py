@@ -28,6 +28,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -155,15 +156,35 @@ def status():
     return 0 if pid else 1
 
 
+def _clean_env():
+    """构造子进程环境，清理畸形 PATH（v1.30.66）。
+
+    工具链 shell 注入过形如 'D;' 的孤立盘符项 + safe-bin shim，pythonw 常驻进程
+    继承后其 node 子进程 rc=5、stdout 空。开机自启(vbs)环境干净不受影响，但 TG
+    `/推送 重启` 经本控制台拉起时必须清洗，避免同样的 rc=5。
+    """
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    raw = env.get("PATH") or ""
+    parts = [p for p in raw.split(";")
+             if p.strip() and not re.fullmatch(r"[A-Za-z]:", p.strip())]
+    env["PATH"] = ";".join(parts)
+    # node 绝对路径前置，确保子进程无论 PATH 如何都能找到 node。
+    node_dirs = [r"C:\Program Files\nodejs",
+                 os.path.join(os.environ.get("USERPROFILE", ""), ".workbuddy",
+                              "binaries", "node", "versions", "22.23.4-6")]
+    env["PATH"] = ";".join([d for d in node_dirs if os.path.isdir(d)] + [env["PATH"]])
+    return env
+
+
 def start(wait=20):
     pid = _running_pid()
     if pid:
         print("✅ 已在运行（pid %d），不重复启动。" % pid)
         return 0
     _ctl_log("dtt_pushctl start：拉起实时推送")
-    env = dict(os.environ)
-    env["PYTHONIOENCODING"] = "utf-8"
-    env["PYTHONUTF8"] = "1"
+    env = _clean_env()
     logf = open(CTL_LOG, "a", encoding="utf-8")
     try:
         flags = (DETACHED | NO_WINDOW) if os.name == "nt" else 0
@@ -225,9 +246,7 @@ def restart():
 
 def once():
     """同步跑一轮，回执本轮结果（不占常驻进程）。"""
-    env = dict(os.environ)
-    env["PYTHONIOENCODING"] = "utf-8"
-    env["PYTHONUTF8"] = "1"
+    env = _clean_env()
     cmd = [sys.executable, PUSH, "--once"]
     try:
         proc = subprocess.run(cmd, cwd=HERE, env=env, capture_output=True, text=True,
@@ -240,7 +259,7 @@ def once():
         return 5
     if rc == 3:
         print("已有常驻实例在运行，本轮单次跳过（常驻每 %ss 自动推一轮）。" %
-              os.environ.get("DTT_REALTIME_INTERVAL", "5"))
+              os.environ.get("DTT_REALTIME_INTERVAL", "30"))
         return 0
     tail = [x for x in out.splitlines() if x.strip()]
     if tail:

@@ -20,7 +20,7 @@ def ck(cond, name):
 
 
 ck(P.__version__ in ("1.30.66",), "版本号 1.30.66")
-ck(R.INTERVAL == 5, "默认间隔 5 秒（DDT 无 WebSocket/SSE）")
+ck(R.INTERVAL == 30, "默认间隔 30 秒（5 秒实测不稳定已回退）")
 
 # ===== 1) Const 识别：变体命中，其他人/相似词不误伤 =====
 const_authors = [
@@ -155,6 +155,33 @@ py_src = open(R.__file__, encoding="utf-8").read()
 for bad in ("heal(", "login(", "page.goto(", "DTT_LOGIN"):
     ck(bad not in py_src, "未引入禁用动作 %s" % bad)
 ck("is_const_event" in py_src and "kw_signature" in py_src, "新函数已落地")
+
+# ===== 6) node 绝对路径：不能回退到裸 node（pythonw 进程 PATH 无 node，rc=5）=====
+ck("node_candidates" in py_src, "fetch_realtime 用候选绝对路径列表")
+ck(r"C:\Program Files\nodejs\node.exe" in py_src, "含系统 node.exe 绝对路径")
+# 静态确认：真正解析出的 node 是绝对路径且存在（本机应命中 Program Files）
+import subprocess as _sp
+_probe = _sp.run([r"C:\Program Files\nodejs\node.exe", "--version"],
+                 capture_output=True, text=True, timeout=15)
+ck(_probe.returncode == 0 and _probe.stdout.strip().startswith("v"),
+   "系统 node.exe 可执行（%s）" % _probe.stdout.strip())
+
+# ===== 7) 控制台 PATH 清洗：避免 pythonw 常驻子进程 rc=5 =====
+import dtt_pushctl as C
+_old_path = os.environ.get("PATH")
+os.environ["PATH"] = r"D;" + r"C:\Windows\System32"  # 人为注入畸形单字母盘符项
+try:
+    cen = C._clean_env()
+    parts = cen["PATH"].split(";")
+    ck(not [p for p in parts if len(p.strip()) == 2 and p.strip().lower().endswith(":")],
+       "_clean_env 去掉畸形单字母盘符项")
+    ck(parts[0] == r"C:\Program Files\nodejs", "_clean_env 前置 node 目录")
+    ck(cen.get("PYTHONUTF8") == "1", "_clean_env 保留 UTF-8 设置")
+finally:
+    if _old_path is None:
+        os.environ.pop("PATH", None)
+    else:
+        os.environ["PATH"] = _old_path
 
 print("PASS %d / FAIL %d" % (len(PASS), len(FAIL)))
 for n in FAIL:

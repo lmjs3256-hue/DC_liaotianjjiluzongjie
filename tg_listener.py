@@ -22,6 +22,7 @@ TG 指令监听：在你的 Telegram 对话里发命令，直接触发 pipeline�
   /repush 2026-10-23           补推（飞书+TG）
   /repush 2026-10-23 tg        仅补推 TG
   /repush 2026-10-23 feishu    仅补推飞书
+  /repush 最新 rao             补推最新一份 RAO 日报（v1.30.62）
   <ss58地址>，<SN编号> <备注>  补录回购地址（如 5FX6...，8回购地址）
 
 授权规则（v1.30.28 白名单模式）：
@@ -406,6 +407,7 @@ HELP = (
     "/repush 2026-10-23 补推指定日(飞书+TG)\n"
     "/repush 2026-10-23 tg 仅补推 TG\n"
     "/repush 2026-10-23 feishu 仅补推飞书\n"
+    "/repush 最新 rao 补推最新RAO日报\n"
     "/retry 反馈内容 按你的意见/补充事实重总结并重推\n"
     "   例：/retry SN34 是宣布转型，不是跑路\n"
     "   可指定日期：/retry 2026-10-30 反馈内容\n"
@@ -1739,12 +1741,26 @@ def _last_chat_id():
 _LAST_CHAT_ID = [""]
 
 
-def _latest_digest_date():
-    """扫描 exports/dtao_YYYY-MM-DD.digest.txt，返回最新日期；无则返回 None。"""
-    files = glob.glob(os.path.join(HERE, "exports", "dtao_*.digest.txt"))
+def _infer_channel(text):
+    """从用户反馈里判断针对哪个频道日报（v1.30.62）。
+
+    默认 dtao（price-talk）；明确提到 rao / rao频道 才切 rao。
+    price-talk / dtao / dc 一律回 dtao。避免拿 dtao 日报去改 rao 反馈。
+    """
+    f = text or ""
+    # 注意：中文也算 \w，\b 在「rao频道」这种中英交界处不成立，必须按英文字母定界
+    if re.search(r"(?<![A-Za-z])rao(?![A-Za-z])", f, re.IGNORECASE):
+        return "rao"
+    return "dtao"
+
+
+def _latest_digest_date(channel="dtao"):
+    """扫描 exports/<频道>_YYYY-MM-DD.digest.txt，返回最新日期；无则返回 None。"""
+    key = "rao" if str(channel or "dtao").lower() == "rao" else "dtao"
+    files = glob.glob(os.path.join(HERE, "exports", "%s_*.digest.txt" % key))
     dates = []
     for f in files:
-        m = re.search(r"dtao_(\d{4}-\d{2}-\d{2})\.digest\.txt$", f)
+        m = re.search(r"%s_(\d{4}-\d{2}-\d{2})\.digest\.txt$" % re.escape(key), f)
         if m:
             dates.append(m.group(1))
     return max(dates) if dates else None
@@ -1772,17 +1788,21 @@ def _resolve_day(ds):
     return P._resolve_day_alias(ds, tz)
 
 
-def _feedback_worker(day, feedback, chat_id):
+def _feedback_worker(day, feedback, chat_id, channel="dtao"):
     """后台线程：按用户反馈重总结并双推。
 
     必须走**独立子进程**（不能像早期版本那样直接调用 P.resummarize_with_feedback）：
     监听是常驻进程，import 时已把 pipeline.py 当时的代码固化在内存里，
     之后修改提示词/模板都不会生效。历史事故：/retry 用了旧提示词，
     把日报里已删除的「重点子网动向」「潜力观察」板块又写了回来。
+
+    v1.30.62：必须把推断出的频道显式传给子进程，否则 rao 反馈会改 dtao 日报。
     """
+    key = "rao" if str(channel or "dtao").lower() == "rao" else "dtao"
     try:
-        safe_send(chat_id, "🧠 正在按你的反馈重总结 %s（独立进程，使用最新提示词）…" % day)
-        _run_pipeline_sync(["resummarize", day, feedback], chat_id)
+        safe_send(chat_id, "🧠 正在按你的反馈重总结 %s（%s 频道，独立进程，使用最新提示词）…"
+                  % (day, "RAO" if key == "rao" else "price-talk"))
+        _run_pipeline_sync(["resummarize", "--channel", key, day, feedback], chat_id)
     except Exception as e:
         log("反馈重总结失败：%s" % e)
         try:
@@ -1791,9 +1811,9 @@ def _feedback_worker(day, feedback, chat_id):
             pass
 
 
-def run_feedback(day, feedback, chat_id):
-    threading.Thread(target=_feedback_worker, args=(day, feedback, chat_id), daemon=True).start()
-    log("已按用户反馈启动重总结：%s / %s" % (day, feedback[:60]))
+def run_feedback(day, feedback, chat_id, channel="dtao"):
+    threading.Thread(target=_feedback_worker, args=(day, feedback, chat_id, channel), daemon=True).start()
+    log("已按用户反馈启动重总结：%s / %s / %s" % (channel, day, feedback[:60]))
 
 
 # ===== /retry 提问型反馈 → 针对已生成报告问答（v1.30.42）=====
@@ -1927,7 +1947,10 @@ _DIGEST_QA_POINTER = (
     r"上面(的)?日报|群里(那条|这份)?日报|每日日报|"
     # v1.30.61：频道名 + 日报——用户惯用「DTAO price-talk日报 / rao日报」指频道日报，
     # 此类几乎必然是核对日报表述，不是问子网投研报告。
-    r"(?i:price[- ]?talk|dtao|rao|dc|tg)\s*日报|群\s*日报|社区\s*日报|频道\s*日报"
+    r"(?i:price[- ]?talk|dtao|rao|dc|tg)\s*日报|群\s*日报|社区\s*日报|频道\s*日报|"
+    # v1.30.62 事故：「rao频道今日消息，如何获取测试网1000TAO积分？」旧判据不认
+    # 「频道名 + 今日消息」，被误判成日报重总结。明确频道+时间+消息/记录属强信号。
+    r"(?i:price[- ]?talk|dtao|rao|dc|tg|群|频道)\s*(?:频道)?\s*(?:今日|今天|昨日|昨天|当日)\s*(?:消息|聊天|记录)"
 )
 _DIGEST_QA_SECTION = r"必读重点|一句话总结|重要人物观点|其他细节"
 # 强核查词：单独命中即可判日报问答（这些词几乎只在核对日报表述时用）。
@@ -1971,14 +1994,16 @@ def _is_digest_question(feedback, day=None):
     return hit
 
 
-def _digest_qa_worker(question, chat_id, day=None):
+def _digest_qa_worker(question, chat_id, day=None, channel="dtao"):
     """后台线程：针对已生成日报问答（独立子进程，用最新 prompt）。"""
-    args = ["digest_qa"]
+    key = "rao" if str(channel or "dtao").lower() == "rao" else "dtao"
+    args = ["digest_qa", "--channel", key]
     if day:
         args.append(day)
     args.append(question)
     try:
-        safe_send(chat_id, "🔍 收到，正在对照当天日报原文和群聊原话回答（不重跑日报/投研）…")
+        safe_send(chat_id, "🔍 收到，正在对照%s当天日报原文和群聊原话回答（不重跑日报/投研）…"
+                  % ("RAO" if key == "rao" else "price-talk"))
         _run_pipeline_sync(args, chat_id)
     except Exception as e:
         log("日报问答失败：%s" % e)
@@ -1988,9 +2013,9 @@ def _digest_qa_worker(question, chat_id, day=None):
             pass
 
 
-def run_digest_qa(question, chat_id, day=None):
-    threading.Thread(target=_digest_qa_worker, args=(question, chat_id, day), daemon=True).start()
-    log("已启动日报问答：%s" % (question[:60]))
+def run_digest_qa(question, chat_id, day=None, channel="dtao"):
+    threading.Thread(target=_digest_qa_worker, args=(question, chat_id, day, channel), daemon=True).start()
+    log("已启动日报问答：%s / %s" % (channel, question[:60]))
 
 
 def _research_sn_of_feedback(feedback, day=None, within_hours=72):
@@ -2606,6 +2631,9 @@ def handle(text, chat_id, from_id=None, msg=None):
             day = _resolve_day(rest[0])
             rest = rest[1:]
         feedback = " ".join(rest).strip()
+        # v1.30.62：反馈里点名频道时，后续问答/重总结/日期兜底都必须跟随该频道，
+        # 禁止拿 dtao 日报改 rao 反馈（问牛答马）。
+        fb_channel = _infer_channel(feedback)
         if not feedback:
             safe_send(chat_id, "用法：/retry 反馈或要补充的事实\n"
                           "例：/retry SN34 是团队宣布转型，不是跑路\n"
@@ -2617,7 +2645,7 @@ def handle(text, chat_id, from_id=None, msg=None):
         # 跑去读投研报告答非所问。这类针对**日报表述/原话**的提问，优先走日报问答。
         # 判据明确指向日报本身/板块名/表述核查，不会抢走「SN23日报里phase 4是什么」这类真报告问答。
         if _is_digest_question(feedback, day):
-            run_digest_qa(feedback, chat_id, day)
+            run_digest_qa(feedback, chat_id, day, channel=fb_channel)
             return
         # 提问型反馈（疑问句 + SN + 近期有投研报告）→ 只读那份报告回答问题。
         # v1.30.42 事故：用户刚做完 SN23 投研，/retry「SN23日报里提到的phase 4是什么？」
@@ -2635,11 +2663,11 @@ def handle(text, chat_id, from_id=None, msg=None):
             _start_research(str(_sn_hint), None, chat_id, feedback=feedback)
             return
         if not day:
-            day = _latest_digest_date()
+            day = _latest_digest_date(fb_channel)
         if not day:
             safe_send(chat_id, "还没有可修订的日报，请先发 /digest 生成一次。")
             return
-        run_feedback(day, feedback, chat_id)
+        run_feedback(day, feedback, chat_id, channel=fb_channel)
     elif cmd in ("kb", "知识库", "子网表"):
         # /kb          查看周更状态（排程、上次成功、当前快照、待补跑原因）
         # /kb update   立即校对一次（拉链上身份 + 同步已建档案）
@@ -2659,18 +2687,26 @@ def handle(text, chat_id, from_id=None, msg=None):
     elif cmd == "repush":
         day = None
         targets = []
+        push_channel = "dtao"
         for a in parts[1:]:
+            low = a.lower()
             if re.match(r"^\d{4}-\d{2}-\d{2}$", a):
                 day = a
+            elif low in ("rao", "rao日报"):
+                push_channel = "rao"
+            elif low in ("dtao", "price-talk", "pricetalk", "price", "price-talk日报"):
+                push_channel = "dtao"
             elif a in ("tg", "feishu"):
                 targets.append(a)
         if not day:
-            day = _latest_digest_date()
+            day = _latest_digest_date(push_channel)
         if not day:
             safe_send(chat_id, "没有可用的日报文件，请先发 /digest 生成一次。")
             return
-        send_async(chat_id, "📤 收到，正在重推 %s%s…" % (day, ("（%s）" % "/".join(targets)) if targets else ""))
-        run_pipeline(["repush", day] + targets, chat_id, quiet=True)
+        label = "RAO" if push_channel == "rao" else "price-talk"
+        send_async(chat_id, "📤 收到，正在重推 %s（%s）%s…" % (
+            day, label, ("（%s）" % "/".join(targets)) if targets else ""))
+        run_pipeline(["repush", "--channel", push_channel, day] + targets, chat_id, quiet=True)
     elif cmd in ("模型", "model", "llm"):
         # 大模型平台/模型切换（v1.21.1）：点命令列出档案、按名字切换、现场添加。
         # 档案名大小写不敏感（SN28/sn28 等价），旧名 engy 兼容为 sn53 别名。

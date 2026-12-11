@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.61"
+__version__ = "1.30.62"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -5837,9 +5837,13 @@ if __name__ == "__main__":
                          "research_qa: 子网 问题 [tg|feishu]；"
                          "digest_qa: 问题 [日期 YYYY-MM-DD] [tg|feishu]")
     args = ap.parse_args()
+    # v1.30.62：所有非 daily 模式同样需要 cfg。历史上 repush/resummarize 分支
+    # 直接引用 cfg 却从未加载，导致 /retry 与 /repush 最新 直接 NameError。
+    # 统一在这里加载并应用频道，避免各分支重复 load_config() 覆盖 --channel。
     try:
+        cfg = apply_channel(load_config(), args.channel)
         if args.mode == "weekly":
-            run_weekly(load_config())
+            run_weekly(cfg)
         elif args.mode == "repush":
             if not args.extra:
                 raise RuntimeError("repush 需要指定日期，例如：python pipeline.py repush 2026-10-23 tg")
@@ -5865,7 +5869,6 @@ if __name__ == "__main__":
                 raise RuntimeError("反馈内容为空")
             resummarize_with_feedback(cfg, day, feedback, targets or None)
         elif args.mode == "chat":
-            cfg = load_config()
             tz = datetime.timezone(datetime.timedelta(hours=8))
             rest = list(args.extra)
             targets = []
@@ -5886,7 +5889,6 @@ if __name__ == "__main__":
         elif args.mode == "archive":
             # 子网建档：只读本地导出、不耗 Discord 配额；增量幂等（按消息 id 去重）
             import subnet_archive as SA
-            cfg = load_config()
             rest = list(args.extra)
             tz = datetime.timezone(datetime.timedelta(hours=8))
             days = None
@@ -5921,7 +5923,6 @@ if __name__ == "__main__":
         elif args.mode == "wallet":
             # 人工补录回购地址：写进子网档案的 buyback_wallets（source=manual，自动归档不覆盖）
             import subnet_archive as SA
-            cfg = load_config()
             rest = list(args.extra)
             if len(rest) < 2:
                 raise RuntimeError("wallet 需要：子网 地址 [备注]\n"
@@ -5935,7 +5936,6 @@ if __name__ == "__main__":
         elif args.mode == "community":
             # 社区消息日报：取 dtt 多平台关键词监控 -> 按 SN 分组总结 -> 落档 -> 双推
             import community_digest as CD
-            cfg = load_config()
             rest = list(args.extra)
             push = not any(x.lower() in ("nopush", "--no-push") for x in rest)
             rest = [x for x in rest if x.lower() not in ("nopush", "--no-push")]
@@ -5952,7 +5952,6 @@ if __name__ == "__main__":
             # TG 群消息日报：取 dtt 管理员群消息库 -> 严格相关筛选 -> 按群总结 -> 落档 -> 双推
             # 与关键词社区日报（community）完全隔离：独立数据源/提示词/文件/命令。
             import tg_group_digest as TGD
-            cfg = load_config()
             rest = list(args.extra)
             push = not any(x.lower() in ("nopush", "--no-push") for x in rest)
             rest = [x for x in rest if x.lower() not in ("nopush", "--no-push")]
@@ -5980,7 +5979,6 @@ if __name__ == "__main__":
             # 机制1：list/snapshot/week/month/detail；机制2：cross/crossweek/crossmonth。
             # 用法：gamma [list|snapshot|week|month|detail|cross|crossweek|crossmonth] [SN] [nopush]
             import gamma_intel as GI
-            cfg = load_config()
             rest = [x for x in args.extra if x.lower() not in ("nopush", "--no-push")]
             push = not any(x.lower() in ("nopush", "--no-push") for x in args.extra)
             action = rest[0].lower() if rest else "list"
@@ -6009,7 +6007,6 @@ if __name__ == "__main__":
             # 链上治理权挑战（Conviction 所有权争夺）。
             # 用法：challenge [SN] [nopush]；带 SN 只查该子网（未达门槛也展示进度）；nopush 只生成不推送。
             import challenge_intel as CI
-            cfg = load_config()
             push = not any(x.lower() in ("nopush", "--no-push") for x in args.extra)
             rest = [x for x in args.extra if x.lower() not in ("nopush", "--no-push")]
             netuid = None
@@ -6025,7 +6022,6 @@ if __name__ == "__main__":
             # 子网排放比例分配查询（/排放 SN）：所有者/矿工/验证者三方比例。
             # 用法：emission <SN> [nopush]；SN 必填，nopush 只生成不推送。
             import emission_intel as EI
-            cfg = load_config()
             push = not any(x.lower() in ("nopush", "--no-push") for x in args.extra)
             rest = [x for x in args.extra if x.lower() not in ("nopush", "--no-push")]
             sn = None
@@ -6044,7 +6040,6 @@ if __name__ == "__main__":
             # 用法：community_confirm 日期 SN编号 结论 [confirmed|refuted]
             #   例：community_confirm 2026-11-21 55 收入数字属实，已查链上确认
             import subnet_archive as SA
-            cfg = load_config()
             rest = list(args.extra)
             if len(rest) < 3:
                 raise RuntimeError("community_confirm 需要：日期 SN编号 结论 [confirmed|refuted]，"
@@ -6067,7 +6062,6 @@ if __name__ == "__main__":
         elif args.mode == "community_reconfirm":
             # 按档案人工确认重推社区日报确认版（不重新取数/不调 AI）
             import community_digest as CD
-            cfg = load_config()
             rest = list(args.extra)
             push = not any(x.lower() in ("nopush", "--no-push") for x in rest)
             rest = [x for x in rest if x.lower() not in ("nopush", "--no-push")]
@@ -6082,7 +6076,6 @@ if __name__ == "__main__":
         elif args.mode == "research":
             # 子网投研：读本地档案 + 全网抓取交叉验证，生成重要事件跟踪报告
             import subnet_research as SR
-            cfg = load_config()
             rest = list(args.extra)
             targets = []
             while rest and rest[-1].lower() in ("feishu", "tg"):
@@ -6112,7 +6105,6 @@ if __name__ == "__main__":
             log("投研报告：%s" % path)
         elif args.mode == "research_qa":
             # 针对已生成投研报告的提问：只读报告原文回答，不重跑日报/投研
-            cfg = load_config()
             rest = list(args.extra)
             targets = []
             while rest and rest[-1].lower() in ("feishu", "tg"):
@@ -6128,7 +6120,6 @@ if __name__ == "__main__":
             log("报告问答完成：%s（报告 %s）" % (title, rpt_day))
         elif args.mode == "digest_qa":
             # 针对已生成日报的提问：只读日报原文+当天群聊原文作答，不重跑日报/投研
-            cfg = load_config()
             rest = list(args.extra)
             targets = []
             while rest and rest[-1].lower() in ("feishu", "tg"):
@@ -6151,7 +6142,7 @@ if __name__ == "__main__":
         log("❌ 流水线失败：%s\n%s" % (e, _stack))
         # 失败时也尝试推送告警
         try:
-            cfg = load_config()
+            cfg = load_config()  # 告警兜底：入口配置加载失败时也要尝试推送
             alert = "❌ DTAO 流水线 %s 执行失败：\n%s" % (
                 datetime.datetime.now().strftime("%Y-%m-%d"), e)
             if cfg.get("push_enabled", True):

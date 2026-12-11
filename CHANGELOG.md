@@ -8,11 +8,20 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.61** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.62** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
 
 ---
+
+## v1.30.62 — 2026-12-11
+
+**修 `/retry` 流水线失败：命令行分支用了没加载的配置对象；同时修 RAO 反馈串到 price-talk 的风险**
+
+- **事故**：14:14 与 14:15 用户两次发 `/retry rao频道今日消息，如何获取测试网1000TAO积分？`，`run.log` 两处都是同一堆栈：`pipeline.py:5866` → `NameError: name 'cfg' is not defined`，异常处理器随后推了「DTAO 流水线失败」告警（日志里的「飞书推送完成 / Telegram 推送分片 1 完成」是告警，不是日报）。根因是 v1.30.53 给 `repush 最新/latest` 和 `resummarize` 分支加了 `cfg` 参数，却从未在这两个分支加载配置；配置只在 `main(args)` 和各分支局部变量里存在，因此潜伏到 `/retry` 才爆。
+- **修复**：CLI `parse_args()` 后在 `try` 内统一 `cfg = apply_channel(load_config(), args.channel)`，删除各分支重复 `load_config()`（否则会把 `--channel` 覆盖回默认 dtao）；`weekly` 也复用同一份配置。入口配置加载失败仍进异常处理器，照样记日志并推告警、非 0 退出。
+- **频道跟随（顺带堵住问牛答马）**：TG `/retry` 从反馈文本推断频道（提到 `rao` 走 RAO，其余默认 price-talk），`run_feedback()` / `run_digest_qa()` 都给子进程显式传 `--channel`；`_latest_digest_date()` 按频道扫描对应前缀的日报文件；`/repush 最新 rao` 可补推最新 RAO 日报。判据「明确频道名 + 今日/昨日 + 消息/聊天/记录 + 提问」现在走日报问答（对照当天日报和群聊原话），不是重总结这一步就重写日报。注意中文也算 `\\w`，`rao频道` 处不能用 `\\b`，已按英文字母定界。
+- **实测**：事故原句现在判为日报问答、识别频道为 rao；真投研提问「SN23 phase4 是什么意思」仍不被抢。新增 `test_cli_cfg_channel_v13062.py`（20/20，直接执行 `__main__` 块验证 resummarize / repush 最新 / digest_qa 的 cfg 与频道传参，并覆盖 TG 路由/子进程命令行）；全量 66 个测试文件全绿。README / 规则文档 v1.67 同步。
 
 ## v1.30.61 — 2026-12-11
 

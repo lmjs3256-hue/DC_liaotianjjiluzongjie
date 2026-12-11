@@ -19,7 +19,7 @@ def ck(cond, name):
     (PASS if cond else FAIL).append(name)
 
 
-ck(P.__version__ in ("1.30.64",), "版本号 1.30.64")
+ck(P.__version__ in ("1.30.64", "1.30.65"), "版本号 1.30.64+")
 
 # ===== 1) 原串 → author_name / channel_netuids =====
 for author, want_name, want_ids in [

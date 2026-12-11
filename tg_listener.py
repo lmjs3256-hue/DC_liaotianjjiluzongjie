@@ -402,6 +402,10 @@ HELP = (
     "📚 /kb 子网知识库周更状态（排程/上次更新/待补跑）；/kb update 立即校对\n"
     "   （每周自动跑一次：拉链上身份核对子网名与业务，并同步到已建档案）\n"
     "━━ 其它 ━━\n"
+    "📡 /推送 DDT实时推送进程控制（开机已自启，一般不用手动）：\n"
+    "   /推送 状态   是否在跑+pid+游标+最近日志（裸命令=状态）\n"
+    "   /推送 启动|停止|重启|单次|日志   单次=只推一轮(常驻在跑会跳过)\n"
+    "   别名 /实时推送 /dttpush /push\n"
     "/watch 查看潜力观察(默认最新; /watch 7 近7天热点; /watch all 全部；/watch rao 7 查RAO频道)\n"
     "/repush 补推最近一次日报(无需日期)\n"
     "/repush 2026-10-23 补推指定日(飞书+TG)\n"
@@ -1668,6 +1672,43 @@ def _pipeline_busy():
     return bool(_BUSY)
 
 
+def _run_pushctl_sync(sub, chat_id):
+    """同步调用 dtt_pushctl.py 并把输出回执到 TG（供后台线程调用）。
+
+    /推送 命令族走独立子进程而非 import：控制台逻辑升级后无需热重载监听即可生效。
+    once 可能跑满 90s，必须放后台线程，避免阻塞监听主循环收其它指令。
+    """
+    cmd = [sys.executable, os.path.join(HERE, "dtt_pushctl.py"), sub]
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    try:
+        proc = subprocess.run(cmd, cwd=HERE, env=env, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=200,
+                              creationflags=NO_WINDOW)
+        out = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    except subprocess.TimeoutExpired:
+        safe_send(chat_id, "⏱ 推送控制超时（>200s），请查 dtt_realtime.log")
+        return
+    except Exception as e:
+        log("推送控制命令失败：%s" % e)
+        safe_send(chat_id, "❌ 推送控制失败：%s" % e)
+        return
+    # status 未运行时退出码 1 属正常状态回执，不当错误；仅空输出时补一句。
+    if not out:
+        out = "✅ 指令已执行（无输出，详见 dtt_pushctl.log）"
+    try:
+        safe_send(chat_id, "📡 DDT 实时推送 · %s\n%s" % (sub, out))
+    except Exception as e:
+        log("推送控制回执发送失败：%s" % e)
+
+
+def run_pushctl(sub, chat_id):
+    """后台线程执行推送控制，主循环立刻继续收指令。"""
+    threading.Thread(target=_run_pushctl_sync, args=(sub, chat_id), daemon=True).start()
+    log("已启动推送控制命令：%s" % sub)
+
+
 def _kb_worker(chat_id):
     """后台线程：立即跑一次知识库校对（同步档案），结果推给发指令的会话。"""
     try:
@@ -2707,6 +2748,31 @@ def handle(text, chat_id, from_id=None, msg=None):
         send_async(chat_id, "📤 收到，正在重推 %s（%s）%s…" % (
             day, label, ("（%s）" % "/".join(targets)) if targets else ""))
         run_pipeline(["repush", "--channel", push_channel, day] + targets, chat_id, quiet=True)
+    elif cmd in ("推送", "实时推送", "dttpush", "push", "realtime"):
+        # DDT 实时推送进程控制（v1.30.65）：裸命令=状态；子命令六个。
+        # 走独立子进程控制台，不 import、不阻塞监听主循环；经白名单鉴权后到此。
+        _SUB_ALIAS = {
+            "状态": "status", "status": "status", "st": "status",
+            "启动": "start", "start": "start", "up": "start",
+            "停止": "stop", "stop": "stop", "down": "stop",
+            "重启": "restart", "restart": "restart", "reload": "restart",
+            "单次": "once", "once": "once",
+            "日志": "logs", "logs": "logs", "log": "logs",
+        }
+        rest = parts[1:]
+        sub = _SUB_ALIAS.get((rest[0].lower() if rest else "status").lower(), None)
+        if sub is None:
+            safe_send(chat_id,
+                      "用法：/推送 [状态|启动|停止|重启|单次|日志]\n"
+                      "  状态   查是否在运行、pid、游标、最近日志\n"
+                      "  启动   后台拉起（开机默认已自启，正常无需手动）\n"
+                      "  停止   停止进程并清 pid\n"
+                      "  重启   停止后再启动\n"
+                      "  单次   只推一轮（常驻在跑时会跳过，不重复推）\n"
+                      "  日志   看最近 20 行运行日志")
+            return
+        send_async(chat_id, "📡 收到，正在执行 /推送 %s…" % sub)
+        run_pushctl(sub, chat_id)
     elif cmd in ("模型", "model", "llm"):
         # 大模型平台/模型切换（v1.21.1）：点命令列出档案、按名字切换、现场添加。
         # 档案名大小写不敏感（SN28/sn28 等价），旧名 engy 兼容为 sn53 别名。

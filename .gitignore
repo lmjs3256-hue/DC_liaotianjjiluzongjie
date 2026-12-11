@@ -37,3 +37,5 @@ tg_guard.log
 tg_listener.state.json
 tgctl.log
 tg_guard.log
+dtt_realtime.log
+dtt_pushctl.log

@@ -8,11 +8,21 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.64** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.65** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
 
 ---
+
+## v1.30.65 — 2026-12-12
+
+**DDT 实时推送：登录自启 + TG 控制台可控 + 单例防双开**
+
+- 开机自启：启动文件夹新增 `DTT_Realtime_Push_Autostart.vbs`（项目根同步留一份），登录后用 pythonw 后台拉起 `dtt_realtime_push.py`，0=隐藏 Python 控制台、False=不等待；只隐藏控制台，不碰 Edge 窗口、不动登录/导航，延续 v1.68 只读取数边界。
+- 单例：`dtt_realtime_push.py` 用 Windows 命名互斥体 `Local\DTT_Realtime_Push_SingleInstance` 保证全局唯一，自启+手动/TG 启动不会双实例抢游标；写 `dtt_realtime.pid`，退出时清理。修 `clear_pid()` 在 `with open` 内删除打开文件的 bug（Windows 删不掉导致 status 误判进程还在）。
+- 新增 `dtt_pushctl.py` 控制台：`status/start/stop/restart/once/logs`，与 tgctl 同风格、与 TG 监听守护解耦；start 用 pythonw+DETACHED|NO_WINDOW 拉起、等 pid 存活才返回。
+- TG 命令 `/推送`（别名 `/实时推送` `/dttpush` `/push` `/realtime`）：裸命令=状态，子命令 `启动|停止|重启|单次|日志`，经白名单鉴权、后台线程执行不阻塞监听；`单次` 常驻在跑时自动跳过、不重复推。HELP 与 BotFather 命令表同步。
+- 回归：`test_dtt_push_ctl_v13065.py` 34/34（含同进程双 acquire 单例实测、PID 写/条件清理、vbs 两处存在、别名表、TG 入口）；全量 68 个测试文件全绿。
 
 ## v1.30.64 — 2026-12-12
 

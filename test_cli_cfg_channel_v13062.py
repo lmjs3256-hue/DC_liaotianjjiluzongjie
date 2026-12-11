@@ -23,7 +23,7 @@ def ck(cond, name):
     (PASS if cond else FAIL).append(name)
 
 
-ck(P.__version__ in ("1.30.62", "1.30.63", "1.30.64"), "版本号 1.30.62+")
+ck(P.__version__ in ("1.30.62", "1.30.63", "1.30.64", "1.30.65"), "版本号 1.30.62+")
 
 
 # ===== 1) 直接执行 pipeline.py 的 __main__ 块，验证 CLI 统一加载 cfg 并应用频道 =====

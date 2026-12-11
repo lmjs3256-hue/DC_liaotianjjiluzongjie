@@ -21,6 +21,7 @@ archive_list - 列出已建档子网（/archive_list 29 看单个）
 watch - 查看潜力观察/跨日热点(可跟天数, 如 /watch 7；/watch rao 7 查RAO频道)
 repush - 补推已生成的日报(可跟日期、tg/feishu、rao)
 retry - 按反馈重总结/重做投研；质疑日报表述或追原话时对照日报+群聊作答（确认写错会自动重出日报），或回答投研报告里的提问
+push - DDT实时推送控制（/push 状态|启动|停止|重启|单次|日志；开机已自启；别名 /实时推送 /dttpush /push）
 kb - 子网知识库周更状态（/kb update 立即校对）
 whitelist - 白名单管理（仅管理员；添加/删除/列表/开启/关闭）
 wl - 白名单管理同义命令（/wl 添加 数字ID 或 @用户名）

@@ -1,20 +1,27 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""DDT 实时推送（v1.30.64）：沿用现有登录，只把新事件 + 完整关键词名单推到本机控制台。
+"""DDT 实时推送（v1.30.65）：沿用现有登录，只把新事件 + 完整关键词名单推到本机控制台。
 
-硬性边界（用户明确要求，规则文档 v1.68）：
+硬性边界（用户明确要求，规则文档 v1.68 / v1.69）：
   - 只连已开的 CDP（默认 127.0.0.1:9444）与已停在 dtt 的页面；
   - 不登录、不注入凭证、不写 localStorage、不 heal、不 leaveLoginPage、不 goto；
   - 不 hide_dtt_window、不启动 Edge、一轮结束不主动关闭浏览器；
   - 登录不在（页面非 dtt / 无有效 session / 401）只记「DDT 未登录」，下一轮再试。
+
+开机自启 + 单例（v1.69）：
+  - 启动文件夹 DTT_Realtime_Push_Autostart.vbs 用 pythonw 后台拉起（见 dtt_pushctl.py）；
+  - Windows 命名互斥体保证全局唯一，自启 + 手动不会双实例抢游标；
+  - 写 dtt_realtime.pid 供控制台 status/stop 使用，退出时清理。
 
 接口（本机 8765，无登录头）：
   POST /api/social/keywords  {"keywords":[{"id","name","groups"}]}  全量覆盖
   POST /api/social/events    {"events":[{id,keyword_id,...}]}        按 id 去重
 
 运行：python dtt_realtime_push.py [--once]
+  --once 供控制台单次执行；常驻由 pythonw 后台或手动前台运行。
 轮询间隔默认 30 秒，可用环境变量 DTT_REALTIME_INTERVAL 调整。
 """
+import atexit
 import datetime
 import json
 import os
@@ -30,9 +37,67 @@ KW_URL = BASE + "/api/social/keywords"
 EV_URL = BASE + "/api/social/events"
 CURSOR_PATH = os.path.join(HERE, "exports", "_dtt_realtime_cursor.json")
 LOG_PATH = os.path.join(HERE, "dtt_realtime.log")
+PID_PATH = os.path.join(HERE, "dtt_realtime.pid")
 INTERVAL = max(5, int(os.environ.get("DTT_REALTIME_INTERVAL", "30")))
+MUTEX_NAME = "Local\\DTT_Realtime_Push_SingleInstance"
 NOTE_RE = re.compile(r"备注[:：]\s*(.+)$")
 CHANNEL_NOTE_RE = re.compile(r"^\d+(?:[,&]\d+)*$")
+
+_MUTEX_HANDLE = None   # 持有互斥体句柄，防止被 GC 释放锁
+
+
+def acquire_single_instance():
+    """Windows 命名互斥体单例：抢到返回句柄（调用方须持有到进程结束），抢不到返回 None。
+
+    v1.69：开机自启 + TG 手动启动可能同时拉起，必须保证只有一个实例在推事件/写游标，
+    否则两个进程各自按本地游标增量，会重复推送或游标互相覆盖。
+    非 Windows 或 ctypes 异常时降级为「允许运行」，不阻断推送主业。
+    """
+    global _MUTEX_HANDLE
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateMutexW.restype = wintypes.HANDLE
+        k32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+        h = k32.CreateMutexW(None, False, MUTEX_NAME)
+        ERROR_ALREADY_EXISTS = 183
+        if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+            if h:
+                k32.CloseHandle(h)
+            return None
+        _MUTEX_HANDLE = h
+        return h
+    except Exception as e:
+        log("单例互斥体创建失败（降级为允许运行）：%s" % e)
+        return True
+
+
+def write_pid():
+    """写当前进程 pid 供 dtt_pushctl.py status/stop 使用。"""
+    try:
+        with open(PID_PATH, "w", encoding="utf-8") as fh:
+            fh.write(str(os.getpid()))
+    except Exception as e:
+        log("写 PID 文件失败：%s" % e)
+
+
+def clear_pid():
+    """退出时仅当 pid 是自己的才删除，避免误删新实例写的 pid。
+
+    Windows 不允许删除仍 being 打开的文件：必须先读完、退出 with 关掉句柄，
+    再在块外 os.remove。若在 with 内删除会抛异常被吞，pid 文件残留 ->
+    下次 status 误判「进程还在」（v1.30.65 实测并修复）。
+    """
+    try:
+        with open(PID_PATH, "r", encoding="utf-8") as fh:
+            mine = (fh.read() or "").strip() == str(os.getpid())
+        if mine:
+            os.remove(PID_PATH)
+    except Exception:
+        pass
 
 
 def log(msg):
@@ -233,18 +298,31 @@ def run_once():
 
 def main():
     once = "--once" in sys.argv[1:]
-    log("DDT 实时推送启动：%s，间隔 %ds，游标 %s" % (BASE, INTERVAL, CURSOR_PATH))
-    while True:
-        try:
-            run_once()
-        except KeyboardInterrupt:
-            log("收到中断，退出")
-            return
-        except Exception as e:
-            log("轮询异常（下一轮再试）：%s" % e)
-        if once:
-            return
-        time.sleep(INTERVAL)
+    # 常驻实例才抢单例锁：--once 是控制台下发的短任务，可能与常驻实例短暂并存，
+    # 但它只跑一轮且不写游标之外状态，且与常驻共用同一游标文件——所以 --once 也要避免
+    # 与常驻同时写游标。这里统一抢锁：抢不到说明已有实例在跑，单次任务直接跳过推送，
+    # 由常驻实例继续负责，杜绝双实例重复推事件/游标竞争（v1.69）。
+    if acquire_single_instance() is None:
+        log("已有实时推送实例在运行，本进程退出（pid %d）" % os.getpid())
+        return 3
+    atexit.register(clear_pid)
+    write_pid()
+    log("DDT 实时推送启动：%s，间隔 %ds，游标 %s（pid %d）" %
+        (BASE, INTERVAL, CURSOR_PATH, os.getpid()))
+    try:
+        while True:
+            try:
+                run_once()
+            except KeyboardInterrupt:
+                log("收到中断，退出")
+                return
+            except Exception as e:
+                log("轮询异常（下一轮再试）：%s" % e)
+            if once:
+                return
+            time.sleep(INTERVAL)
+    finally:
+        clear_pid()
 
 
 if __name__ == "__main__":

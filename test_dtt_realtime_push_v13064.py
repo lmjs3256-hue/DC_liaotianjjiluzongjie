@@ -123,20 +123,14 @@ finally:
 
 # ===== 6) fetch_realtime 只调 realtime 命令，带游标，不碰登录/导航 =====
 class _FakeProc:
-    stderr = b""
+    stdout = json.dumps({"ok": True})
+    stderr = ""
     returncode = 0
 
 seen = {}
 def _fake_run(args, **kw):
     seen["args"] = args
     seen["kw"] = kw
-    # v1.30.66：fetch_realtime 改为 stdout 重定向到文件句柄，需往句柄写内容。
-    fh = kw.get("stdout")
-    if fh is not None:
-        try:
-            fh.write(json.dumps({"ok": True}).encode("utf-8"))
-        except Exception:
-            pass
     return _FakeProc()
 old_run = R.subprocess.run
 R.subprocess.run = _fake_run

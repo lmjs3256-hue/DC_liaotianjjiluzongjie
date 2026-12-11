@@ -24,20 +24,7 @@ try {
 const CDP = process.env.DTT_CDP_ENDPOINT || 'http://127.0.0.1:' + (process.env.DTT_CDP_PORT || '9444');
 const ORIGIN = 'https://dtt.bigcatking.cc';
 
-// 同步写 stdout：process.stdout.write 对管道是异步的，后面紧跟 process.exit(0) 会
-// 截断大输出（912 关键词 ~54KB），导致 Python capture_output 拿到空 stdout。
-// writeSync(1,...) 在 exit 前保证刷完（v1.30.66 修高频下"无输出"问题）。
-function out(obj) {
-  const s = JSON.stringify(obj);
-  // 分块同步写：单次写入近 1MB 在常驻 pythonw 父进程下会 EPIPE/rc=5，
-  // 拆成 64KB 块稳定。writeSync 保证 process.exit 前全部刷完。
-  const CHUNK = 64 * 1024;
-  try {
-    for (let i = 0; i < s.length; i += CHUNK) {
-      fs.writeSync(1, s.slice(i, i + CHUNK));
-    }
-  } catch (_) { process.stdout.write(s); }
-}
+function out(obj) { process.stdout.write(JSON.stringify(obj)); }
 
 async function connectPage() {
   const browser = await chromium.connectOverCDP(CDP);

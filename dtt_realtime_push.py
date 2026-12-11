@@ -165,38 +165,15 @@ def fetch_realtime(cursor):
     env["DTT_CDP_PORT"] = os.environ.get("DTT_CDP_PORT", "9444")
     args = [node, os.path.join(here, "dtt_cdp.js"), "realtime",
             json.dumps(cursor, ensure_ascii=False) if cursor else ""]
-    # v1.30.66 修：pythonw 常驻进程下 capture_output 管道 + CREATE_NO_WINDOW 会
-    # 让 node 子进程 rc=5、stdout 空（前台 shell 因环境不同不复现）。改为把 stdout
-    # 重定向到临时文件再读，绕开管道，稳定可靠。不隐藏 Edge GUI、不碰登录/导航。
-    # 不使用 CREATE_NO_WINDOW：在 DETACHED 父进程下该标志会让 node 子进程 stdio
-    # 失效（rc=5、无输出）。pythonw 本就没有可见控制台，去掉不影响"不藏 Edge"。
-    flags = 0
-    import tempfile
-    rc = -1
-    err_tail = ""
-    out = ""
-    # v1.30.66：常驻 pythonw 进程下 node 子进程偶发 rc=5/空输出，重试最多 3 次
-    # （同一时刻手动调用能成功，说明是间歇性 stdio/CDP 竞态，重试可覆盖）。
-    for attempt in range(3):
-        fd, tmp_out = tempfile.mkstemp(prefix="dtt_rt_", suffix=".json")
-        os.close(fd)
-        try:
-            with open(tmp_out, "wb") as fh:
-                rc = subprocess.run(args, cwd=here, env=env, stdout=fh,
-                                    stderr=subprocess.PIPE, timeout=90,
-                                    creationflags=flags).returncode
-            with open(tmp_out, "r", encoding="utf-8", errors="replace") as fh:
-                out = fh.read().strip()
-        finally:
-            try:
-                os.remove(tmp_out)
-            except Exception:
-                pass
-        if out:
-            break
-        time.sleep(1 + attempt)  # 1s / 2s 退避
+    # 保持与长期稳定的旧进程一致：capture_output + CREATE_NO_WINDOW（v1.30.66
+    # 曾试文件重定向/分块写/去标志/重试，均未改善且引入复杂度，已回退）。
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    proc = subprocess.run(args, cwd=here, env=env, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=90,
+                          creationflags=flags)
+    out = (proc.stdout or "").strip()
     if not out:
-        raise RuntimeError("dtt realtime 无输出（rc=%s，重试3次）：%s" % (rc, err_tail[:200]))
+        raise RuntimeError("dtt realtime 无输出：%s" % (proc.stderr or "")[:200])
     data = json.loads(out)
     if not isinstance(data, dict):
         raise RuntimeError("dtt realtime 输出格式异常")

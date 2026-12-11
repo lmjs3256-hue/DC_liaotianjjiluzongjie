@@ -58,7 +58,9 @@ REPORT_QA_CASES = [
 ]
 for fb in REPORT_QA_CASES:
     ck(T._is_digest_question(fb) is False, "投研报告提问不被日报问答抢：%s" % fb[:24])
-    ck(T._research_question_sn(fb) == 23, "投研报告提问仍走 SN23 报告问答：%s" % fb[:24])
+    # 放宽时间窗：测试档案里的报告日期固定，不能随真实时间流逝而失效
+    ck(T._research_question_sn(fb, within_hours=24 * 365) == 23,
+       "投研报告提问仍走 SN23 报告问答：%s" % fb[:24])
 
 # 非疑问句 / 陈述句反馈不进日报问答（仍走重总结或投研重做）
 for fb in ["SN34 是宣布转型不是跑路", "今天日报漏了 SN23 的进展"]:

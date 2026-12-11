@@ -8,11 +8,20 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.63** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.64** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
 
 ---
+
+## v1.30.64 — 2026-12-12
+
+**新增 DDT 实时推送：沿用现有登录，只把新事件 + 完整关键词名单推到本机 8765**
+
+- 用户明确边界：**不登录、不跳转、不藏窗口**。现有 `dtt_cdp_guard.py` 的 heal/goto/ShowWindow(SW_HIDE)/自动启动 Edge 行为一律不改；新推送只连已开的 CDP（9444）和已停在 dtt 的页面，页面里只读 session 并 fetch 两个接口，一轮结束断开 CDP、不主动关浏览器。
+- 新增 `dtt_cdp.js realtime`：与 `fetchRange` 完全分开，不注入凭证、不写 localStorage、不 heal、不 leaveLoginPage、不 goto。DESC 从最新往回取到游标为止；关键词取全量。401 / 页面非 dtt / 无 session → 返回未登录，Python 侧只记「DDT 未登录」。
+- 新增 `dtt_realtime_push.py`：常驻轮询（默认 30s，`DTT_REALTIME_INTERVAL` 可调）；本地游标 `exports/_dtt_realtime_cursor.json` 增量；`POST http://127.0.0.1:8765/api/social/keywords`（全量覆盖）与 `POST /api/social/events`（id 去重）。字段映射按用户协议：`platform` 取 DDT platforms code，`author_name` 取备注前人名，`channel_netuids` 仅解析数字备注，`occurred_at`=`occurredAt`，`source_url`=`sourceUrl`，关键词名按 id 映射。首次运行只推关键词并记游标，不推历史。
+- 回归：`test_dtt_realtime_push_v13064.py` 39/39；顺手修两个旧测试的时间依赖（固定档案日期不能随真实时间过 72h 失效）；全量 67 个测试文件全绿。**未对真实 8765 控制台跑实弹推送**，避免误触发下单，需用户确认控制台就绪后再启动脚本。
 
 ## v1.30.63 — 2026-12-11
 

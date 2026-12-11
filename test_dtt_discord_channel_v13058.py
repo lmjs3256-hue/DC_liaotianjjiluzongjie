@@ -171,7 +171,7 @@ ck(parsed.mode == "daily" and parsed.dtt and parsed.channel == "rao"
    and parsed.extra == ["昨日"], "--dtt 与位置参数混排解析正确")
 
 # ===== 9) 版本 =====
-ck(P.__version__ in ("1.30.58", "1.30.59", "1.30.60", "1.30.61", "1.30.62", "1.30.63"), "版本号 1.30.58+")
+ck(P.__version__ in ("1.30.58", "1.30.59", "1.30.60", "1.30.61", "1.30.62", "1.30.63", "1.30.64"), "版本号 1.30.58+")
 
 print("PASS %d / FAIL %d" % (len(PASS), len(FAIL)))
 for f in FAIL:

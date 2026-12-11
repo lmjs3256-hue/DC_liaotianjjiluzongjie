@@ -225,7 +225,7 @@ ck('r"(?:sn)?(\\d{1,4})"' in open("tg_listener.py", encoding="utf-8").read(),
    "TG 路由支持 /挑战 74 参数解析")
 
 # --- 10) 版本号与模块属性 ---
-ck(P.__version__ in ("1.30.60", "1.30.61", "1.30.62", "1.30.63"), "版本号 1.30.60+")
+ck(P.__version__ in ("1.30.60", "1.30.61", "1.30.62", "1.30.63", "1.30.64"), "版本号 1.30.60+")
 
 print("PASS %d / %d" % (len(PASS), len(PASS) + len(FAIL)))
 for n in FAIL:

@@ -37,7 +37,8 @@ QA_CASES = [
     "SN23 那个 phase 4 是谁提出的？",
 ]
 for fb in QA_CASES:
-    ck(T._research_question_sn(fb) == 23, "提问走问答：%s" % fb[:24])
+    # 档案里的报告日期固定，放宽时间窗避免测试随真实日期流逝而失败
+    ck(T._research_question_sn(fb, within_hours=24 * 365) == 23, "提问走问答：%s" % fb[:24])
 
 # 陈述事实（非疑问句）→ 不命中问答，仍走原来的投研重做
 FACT_CASES = [
@@ -47,7 +48,7 @@ FACT_CASES = [
 ]
 for fb in FACT_CASES:
     ck(T._research_question_sn(fb) is None, "事实反馈不进问答：%s" % fb[:24])
-ck(T._research_sn_of_feedback("SN23 已改名为 Zils") == 23,
+ck(T._research_sn_of_feedback("SN23 已改名为 Zils", within_hours=24 * 365) == 23,
    "事实反馈仍走投研重做（不漏处理）")
 
 # 指向日报本身 / 修改诉求 / 引用批评 → 不进问答

@@ -5,6 +5,7 @@
  * 用法：
  *   node dtt_cdp.js probe                    # 探测连接/登录态/API
  *   node dtt_cdp.js fetch <start> <end>      # 取指定日期范围的 events + keywords + platforms
+ *   node dtt_cdp.js realtime '<cursorJson>'  # v1.30.64：只读增量事件+完整关键词，不登录不导航
  *
  * 依赖：playwright-core（浏览器技能自带），Edge 需以 --remote-debugging-port=9222 启动。
  */
@@ -358,6 +359,94 @@ async function groupMessages(argsJson) {
   out(result);
 }
 
+// v1.30.64：实时推送专用只读取数。
+// 硬性边界（用户明确要求）：沿用现有登录与已打开的 dtt 页面；不 login、不注入凭证、
+// 不写 localStorage、不 heal、不 leaveLoginPage、不 page.goto、不 hide_dtt_window、
+// 不启动 Edge、不主动关闭浏览器。只 fetch /api/events/list（增量）与 /api/keywords。
+async function realtime(cursorJson) {
+  let cursor = null;
+  try { cursor = cursorJson ? JSON.parse(cursorJson) : null; } catch (_) {}
+  const browser = await chromium.connectOverCDP(CDP);
+  try {
+    const ctx = browser.contexts()[0];
+    if (!ctx) return out({ ok: false, not_dtt: true, error: 'CDP 无浏览器上下文' });
+    const page = ctx.pages().find(p => {
+      try { return p.url().includes('dtt.bigcatking.cc'); } catch (_) { return false; }
+    });
+    if (!page) return out({ ok: false, not_dtt: true, error: '没有已打开的 dtt 页面（实时推送不导航）' });
+
+    const result = await page.evaluate(async (cur) => {
+      const sess = JSON.parse(localStorage.getItem('session') || 'null');
+      if (!sess || !sess.token || (sess.expiresAt && Date.now() > sess.expiresAt)) {
+        return { ok: false, authExpired: true, error: 'DDT 未登录' };
+      }
+      const H = { Authorization: 'Bearer ' + sess.token };
+      const getJson = async (u) => {
+        try {
+          const r = await fetch(u, { headers: H });
+          const ct = r.headers.get('content-type') || '';
+          if (r.status === 401) return { authExpired: true };
+          if (!r.ok || !ct.includes('json')) return { error: 'HTTP ' + r.status + ' (' + ct + ')' };
+          return { data: (await r.json()).data || {} };
+        } catch (e) { return { error: String(e && e.message || e) }; }
+      };
+
+      // 完整关键词名单（每轮都取全量，供控制台覆盖）
+      let keywords = [];
+      const kw = await getJson('/api/keywords?limit=99999&offset=0');
+      if (kw.authExpired) return { ok: false, authExpired: true, error: 'DDT 未登录' };
+      if (kw.error) return { ok: false, error: 'keywords: ' + kw.error };
+      keywords = (kw.data.items || []).map(k => ({
+        id: k.id, name: k.name || k.keyword || '', groups: (k.groups || []).map(g => g.name || '')
+      }));
+
+      // 平台 code 映射（twitter / x / discord）
+      let platforms = [];
+      const pf = await getJson('/api/platforms');
+      if (pf && pf.data) platforms = Array.isArray(pf.data) ? pf.data : (pf.data.items || []);
+
+      // 事件：DESC 从最新往回取，直到碰到本地游标；不依赖服务端 ASC（DDT 只稳支持 DESC 游标）
+      let all = [], pages = 0, apiError = null;
+      let ts = null, id = null;
+      const floor = cur && cur.timestamp != null ? Number(cur.timestamp) : null;
+      while (pages < 20) {
+        let u = '/api/events/list?limit=100&sortBy=ingested_at&sortOrder=DESC&useCursor=true';
+        if (ts != null) u += '&cursorTimestamp=' + ts + '&cursorId=' + encodeURIComponent(id);
+        const ev = await getJson(u);
+        if (ev.authExpired) return { ok: false, authExpired: true, error: 'DDT 未登录' };
+        if (ev.error) { apiError = ev.error; break; }
+        const d = ev.data || {};
+        const items = d.items || [];
+        let reached = false;
+        for (const it of items) {
+          const t = Number(it.ingestedAt) || 0;
+          if (floor != null && t < floor) { reached = true; break; }
+          all.push(it);
+        }
+        pages++;
+        if (reached || !d.hasMore || !d.nextCursor || !items.length) break;
+        ts = d.nextCursor.timestamp;
+        id = d.nextCursor.id;
+      }
+      const newest = all.length ? all.reduce((a, b) =>
+        (Number(b.ingestedAt) || 0) > (Number(a.ingestedAt) || 0) ? b : a, all[0]) : null;
+      return {
+        ok: true,
+        events: all,
+        keywords,
+        platforms,
+        pages,
+        apiError,
+        cursor: newest ? { timestamp: Number(newest.ingestedAt) || 0, id: String(newest.id) } : null
+      };
+    }, cursor);
+    // 不调用 leaveLoginPage / heal / goto；一轮读完即断开 CDP（process.exit 由入口统一处理）
+    out(result);
+  } catch (e) {
+    out({ ok: false, error: String(e && e.message || e) });
+  }
+}
+
 // v1.30.25：用真人 Edge CDP 自动登录 dtt（账号密码从环境变量读，不落盘到脚本）。
 // 自动化守护浏览器会被 Cloudflare 判 webdriver=true / 页面结构加载不全，导致
 // 「找不到登录输入框」；真人 Edge 无此问题，登录页结构也已实测正常。
@@ -519,6 +608,7 @@ async function tweetReplies(tweetId) {
     else if (cmd === 'snchannel') await snChannel(process.argv[3]);
     else if (cmd === 'groupmessages') await groupMessages(process.argv[3]);
     else if (cmd === 'tweetreplies') await tweetReplies(process.argv[3]);
+    else if (cmd === 'realtime') await realtime(process.argv[3]);
     else if (cmd === 'login') await cdpLogin();
     else out({ ok: false, error: 'unknown cmd: ' + cmd });
   } catch (e) {

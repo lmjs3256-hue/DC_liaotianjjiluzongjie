@@ -240,7 +240,7 @@ def once():
         return 5
     if rc == 3:
         print("已有常驻实例在运行，本轮单次跳过（常驻每 %ss 自动推一轮）。" %
-              os.environ.get("DTT_REALTIME_INTERVAL", "30"))
+              os.environ.get("DTT_REALTIME_INTERVAL", "5"))
         return 0
     tail = [x for x in out.splitlines() if x.strip()]
     if tail:

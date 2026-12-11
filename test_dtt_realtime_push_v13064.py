@@ -19,7 +19,7 @@ def ck(cond, name):
     (PASS if cond else FAIL).append(name)
 
 
-ck(P.__version__ in ("1.30.64", "1.30.65"), "版本号 1.30.64+")
+ck(P.__version__ in ("1.30.64", "1.30.65", "1.30.66"), "版本号 1.30.64+")
 
 # ===== 1) 原串 → author_name / channel_netuids =====
 for author, want_name, want_ids in [
@@ -61,7 +61,8 @@ DATA = {
     "ok": True,
     "keywords": [{"id": "kw_const", "name": "const", "groups": ["sn66"]}],
     "platforms": [{"id": "plt_twitter", "code": "twitter"}],
-    "events": [ev],
+    # v1.70：事件只推 Const，故这里用 Const 本人事件（其余字段沿用 ev）
+    "events": [dict(ev, author="consttt,备注:const")],
     "cursor": {"timestamp": 1796884159000, "id": "evt_123"},
 }
 old_log = R.log
@@ -70,6 +71,10 @@ try:
     calls = []
     saved = []
     old_load, old_fetch, old_post, old_save = R.load_cursor, R.fetch_realtime, R.post_json, R.save_cursor
+    # v1.70：关键词签名读写必须 mock，否则污染真实 exports/_dtt_realtime_kw_sig.json
+    old_kwload, old_kwsave = R.load_kw_sig, R.save_kw_sig
+    R.load_kw_sig = lambda: None
+    R.save_kw_sig = lambda sig: None
     R.load_cursor = lambda: None
     R.fetch_realtime = lambda cur: DATA
     R.post_json = lambda url, payload: (calls.append((url, payload)) or {"ok": True})
@@ -114,6 +119,7 @@ try:
         R.load_cursor, R.fetch_realtime, R.post_json = old_load, old_fetch, old_post
 finally:
     R.log = old_log
+    R.load_kw_sig, R.save_kw_sig = old_kwload, old_kwsave
 
 # ===== 6) fetch_realtime 只调 realtime 命令，带游标，不碰登录/导航 =====
 class _FakeProc:

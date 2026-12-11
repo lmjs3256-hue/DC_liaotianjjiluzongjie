@@ -8,11 +8,22 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.65** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.66** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
 
 ---
+
+## v1.30.66 — 2026-12-12
+
+**DDT 实时推送提速到 5 秒 + 只推 Const 本人 + 关键词按变化推**
+
+- 事实前提：只读调查确认 DDT 页面无 WebSocket/SSE（首页 250 资源、2 个 JS 均无 `WebSocket`/`EventSource`，CDP 监听 8 秒零推送帧，前端自身靠 setInterval 轮询）。源头没有推送通道，**做不到事件级真·实时**，只能缩短拉取间隔。
+- 默认间隔 30→5 秒：`DTT_REALTIME_INTERVAL` 默认改 5（仍可覆盖，下限 5）。控制台 `dtt_pushctl.py` 单次回执文案同步。
+- 事件只推 Const 本人：`is_const_event()` 复用 `community_digest._key_author_hit` 的名字边界正则但只针对 const 一人，const/consttt/const_reborn/`const@const_reborn` 命中，`constantly`/`5gurl`/`fish` 等不命中；正文提及不算本人事件。其余人物一律不推。
+- 关键词不再每轮推：`kw_signature()` + 本地 `exports/_dtt_realtime_kw_sig.json`，名单内容（id/name/groups）变化时才 POST `/api/social/keywords`，首轮推一次建基线，签名缺失/损坏视作变化。显著降低 8765 与 DDT 压力。
+- 边界不变：不登录/不注入凭证/不跳转/不导航/不藏 Edge/不自愈、单例、游标增量、开机自启、TG `/推送` 控制台全部保持。8765 两接口已接上（探测返回 422 字段校验，非 404）。
+- 回归：新增 `test_dtt_realtime_const_v13066.py` 41/41；全量 69 测试文件全绿。规则文档升 v1.70。
 
 ## v1.30.65 — 2026-12-12
 

@@ -21,21 +21,27 @@ def ck(cond, name):
     (PASS if cond else FAIL).append(name)
 
 
-ck(P.__version__ in ("1.30.65",), "版本号 1.30.65")
+ck(P.__version__ in ("1.30.65", "1.30.66"), "版本号 1.30.65")
 
 # ===== 1) 单例互斥体：同进程内重复 acquire 必须失败 =====
-h1 = R.acquire_single_instance()
-ck(h1 is not None, "首次 acquire 抢到互斥体")
-h2 = R.acquire_single_instance()
-ck(h2 is None, "重复 acquire 抢不到（同名互斥体单例生效）")
-# 释放首个句柄，避免影响后续测试/进程
+# 线上常驻进程持有正式 mutex，测试改用唯一名隔离，避免与线上进程相互干扰。
+_old_mutex = R.MUTEX_NAME
+R.MUTEX_NAME = "Local\\DTT_Push_SingleInstance_Test_%d" % os.getpid()
 try:
-    if h1 is not True and h1:
-        import ctypes
-        ctypes.WinDLL("kernel32").CloseHandle(h1)
-except Exception:
-    pass
-R._MUTEX_HANDLE = None
+    h1 = R.acquire_single_instance()
+    ck(h1 is not None, "首次 acquire 抢到互斥体")
+    h2 = R.acquire_single_instance()
+    ck(h2 is None, "重复 acquire 抢不到（同名互斥体单例生效）")
+    # 释放首个句柄，避免影响后续测试/进程
+    try:
+        if h1 is not True and h1:
+            import ctypes
+            ctypes.WinDLL("kernel32").CloseHandle(h1)
+    except Exception:
+        pass
+    R._MUTEX_HANDLE = None
+finally:
+    R.MUTEX_NAME = _old_mutex
 
 # ===== 2) PID 文件写入 / 条件清理 =====
 with tempfile.TemporaryDirectory() as td:
@@ -66,9 +72,12 @@ ck(C.CURSOR_FILE.endswith("_dtt_realtime_cursor.json"), "游标文件与推送�
 # 未启动时 status 返回 1、有明确文案（用临时 pid/cursor/log 隔离）
 with tempfile.TemporaryDirectory() as td:
     old_pid, old_cur, old_log = C.PID_FILE, C.CURSOR_FILE, C.LOG_FILE
+    old_procs = C._procs
     C.PID_FILE = os.path.join(td, "no.pid")
     C.CURSOR_FILE = os.path.join(td, "no_cursor.json")
     C.LOG_FILE = os.path.join(td, "no.log")
+    # 线上常驻进程存在，mock 进程列表为空以隔离测"未运行"分支。
+    C._procs = lambda: set()
     try:
         import io
         from contextlib import redirect_stdout
@@ -80,6 +89,7 @@ with tempfile.TemporaryDirectory() as td:
         ck("自启" in buf.getvalue(), "控制台 status 提示开机自启来源")
     finally:
         C.PID_FILE, C.CURSOR_FILE, C.LOG_FILE = old_pid, old_cur, old_log
+        C._procs = old_procs
 
 # ===== 4) 控制台子命令别名表（本地复制分发逻辑做校验，不真跑进程）=====
 _ALIAS = {

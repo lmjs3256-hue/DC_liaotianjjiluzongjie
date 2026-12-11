@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""DDT 实时推送（v1.30.65）：沿用现有登录，只把新事件 + 完整关键词名单推到本机控制台。
+"""DDT 实时推送（v1.30.66）：沿用现有登录，只把 Const 本人的新事件推到本机控制台。
 
-硬性边界（用户明确要求，规则文档 v1.68 / v1.69）：
+硬性边界（用户明确要求，规则文档 v1.68 / v1.69 / v1.70）：
   - 只连已开的 CDP（默认 127.0.0.1:9444）与已停在 dtt 的页面；
   - 不登录、不注入凭证、不写 localStorage、不 heal、不 leaveLoginPage、不 goto；
   - 不 hide_dtt_window、不启动 Edge、一轮结束不主动关闭浏览器；
@@ -13,13 +13,17 @@
   - Windows 命名互斥体保证全局唯一，自启 + 手动不会双实例抢游标；
   - 写 dtt_realtime.pid 供控制台 status/stop 使用，退出时清理。
 
+v1.70 调整（用户 12-12 要求）：DDT 源头无 WebSocket/SSE，做不到真·事件级实时，
+改为缩短拉取间隔到 5 秒；事件只推 Const 本人（其余人物不推）；关键词名单改为
+内容变化时才推（本地签名缓存），降低 8765 与 DDT 压力。既有边界全部不变。
+
 接口（本机 8765，无登录头）：
-  POST /api/social/keywords  {"keywords":[{"id","name","groups"}]}  全量覆盖
-  POST /api/social/events    {"events":[{id,keyword_id,...}]}        按 id 去重
+  POST /api/social/keywords  {"keywords":[{"id","name","groups"}]}  仅在名单变化时推
+  POST /api/social/events    {"events":[{id,keyword_id,...}]}        仅 Const 事件、按 id 去重
 
 运行：python dtt_realtime_push.py [--once]
   --once 供控制台单次执行；常驻由 pythonw 后台或手动前台运行。
-轮询间隔默认 30 秒，可用环境变量 DTT_REALTIME_INTERVAL 调整。
+轮询间隔默认 5 秒，可用环境变量 DTT_REALTIME_INTERVAL 调整（下限 5 秒）。
 """
 import atexit
 import datetime
@@ -36,9 +40,11 @@ BASE = os.environ.get("DTT_REALTIME_BASE", "http://127.0.0.1:8765")
 KW_URL = BASE + "/api/social/keywords"
 EV_URL = BASE + "/api/social/events"
 CURSOR_PATH = os.path.join(HERE, "exports", "_dtt_realtime_cursor.json")
+KW_SIG_PATH = os.path.join(HERE, "exports", "_dtt_realtime_kw_sig.json")
 LOG_PATH = os.path.join(HERE, "dtt_realtime.log")
 PID_PATH = os.path.join(HERE, "dtt_realtime.pid")
-INTERVAL = max(5, int(os.environ.get("DTT_REALTIME_INTERVAL", "30")))
+# v1.70：默认 30→5 秒（DDT 无 WebSocket/SSE，只能缩短拉取间隔）；下限仍为 5。
+INTERVAL = max(5, int(os.environ.get("DTT_REALTIME_INTERVAL", "5")))
 MUTEX_NAME = "Local\\DTT_Realtime_Push_SingleInstance"
 NOTE_RE = re.compile(r"备注[:：]\s*(.+)$")
 CHANNEL_NOTE_RE = re.compile(r"^\d+(?:[,&]\d+)*$")
@@ -195,6 +201,53 @@ def parse_author(author):
     return head, []
 
 
+def is_const_event(ev):
+    """事件是否为 Const 本人发言（v1.70 用户明确：只推 Const 一个人）。
+
+    dtt 里 const 有多种写法：const / consttt / const_reborn / const@const_reborn /
+    `consttt,备注:const`。直接复刻 community_digest._key_author_hit 的**名字边界正则**
+    （只针对 const 一个名字），能匹配这些变体且不误伤 constantly/constellation 之类。
+    不套用 community_key_authors 默认名单——那会连 5gurl/fish/orange1004 一起推，
+    用户只要 Const。正文提及不算（只有 author 字段命中才算本人发言）。
+    """
+    const_pat = r"(?<![a-z0-9])const(?:_[a-z0-9]+|tt|[0-9]{2,6})?(?![a-z])"
+    author = str(ev.get("author") or "").lower()
+    return bool(re.search(const_pat, author))
+
+
+def kw_signature(keywords):
+    """把关键词名单归一化成签名字符串；顺序无关，只比 id|name|groups。"""
+    items = []
+    for k in (keywords or []):
+        if not k.get("id"):
+            continue
+        groups = sorted(str(g) for g in (k.get("groups") or []))
+        items.append((str(k["id"]), str(k.get("name") or ""), tuple(groups)))
+    return json.dumps(sorted(items), ensure_ascii=False, sort_keys=True)
+
+
+def load_kw_sig():
+    """读上次推送成功的关键词签名；文件缺失/损坏返回 None（视作需要推）。"""
+    try:
+        with open(KW_SIG_PATH, encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d.get("sig") if isinstance(d, dict) else None
+    except Exception:
+        return None
+
+
+def save_kw_sig(sig):
+    """仅在关键词 POST 成功后写签名；原子替换避免半写。"""
+    try:
+        os.makedirs(os.path.dirname(KW_SIG_PATH), exist_ok=True)
+        tmp = KW_SIG_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"sig": sig}, fh, ensure_ascii=False)
+        os.replace(tmp, KW_SIG_PATH)
+    except Exception as e:
+        log("保存关键词签名失败：%s" % e)
+
+
 def platform_code(ev, platform_map):
     raw = ev.get("platform") or ""
     pid = ev.get("platformId") or ""
@@ -232,8 +285,13 @@ def map_event(ev, keyword_names, platform_map):
 
 
 def run_once():
-    """一轮：取数 → 推关键词 → 推新事件 → 更新游标。返回是否完成一轮。"""
+    """一轮：取数 → 关键词(变化时)推 → Const 新事件推 → 更新游标。返回是否完成一轮。
+
+    v1.70：① 关键词名单只在内容变化时推（本地签名缓存，首轮必推一次建基线）；
+    ② 事件只推 Const 本人（其余人物丢弃）；③ 默认间隔 5 秒。其余边界不变。
+    """
     cursor = load_cursor()
+    first_run = cursor is None
     try:
         data = fetch_realtime(cursor)
     except Exception as e:
@@ -260,20 +318,29 @@ def run_once():
         if isinstance(p, dict) and p.get("id"):
             platform_map[str(p["id"])] = p.get("code") or p.get("name") or ""
 
-    try:
-        kw_res = post_json(KW_URL, kw_payload)
-    except Exception as e:
-        log("关键词推送失败：%s" % e)
-        return False
-    if not kw_res.get("ok"):
-        log("关键词推送被拒：%s" % str(kw_res)[:200])
-        return False
+    # v1.70 ③：关键词只在内容变化时推。签名文件缺失/损坏/首轮 → 视作变化，必推一次建基线。
+    sig = kw_signature(keywords)
+    old_sig = load_kw_sig()
+    if first_run or old_sig != sig:
+        try:
+            kw_res = post_json(KW_URL, kw_payload)
+        except Exception as e:
+            log("关键词推送失败：%s" % e)
+            return False
+        if not kw_res.get("ok"):
+            log("关键词推送被拒：%s" % str(kw_res)[:200])
+            return False
+        save_kw_sig(sig)
+        log("关键词名单已推送：%d 个（内容有变化）" % len(kw_payload["keywords"]))
+    # 名单未变则跳过 POST，静默继续（5 秒一轮，不刷日志）
 
-    first_run = cursor is None
+    # v1.70 ②：事件只推 Const 本人。
     events = data.get("events") or []
-    mapped = [m for m in (map_event(e, keyword_names, platform_map) for e in events) if m]
+    const_events = [e for e in events if is_const_event(e)]
+    mapped = [m for m in (map_event(e, keyword_names, platform_map) for e in const_events) if m]
     if first_run:
-        log("首次运行：已推送关键词 %d 个；只记录游标不推历史事件 %d 条" % (len(kw_payload["keywords"]), len(mapped)))
+        log("首次运行：已推送关键词 %d 个；只记录游标不推历史事件（Const %d 条）" %
+            (len(kw_payload["keywords"]), len(mapped)))
         save_cursor(data.get("cursor"))
         return True
 
@@ -288,9 +355,9 @@ def run_once():
         for r in results:
             d = str(r.get("decision") or "?")
             decisions[d] = decisions.get(d, 0) + 1
-        log("事件推送 %d 条：%s（响应 ok=%s）" % (len(mapped), decisions or ev_res, ev_res.get("ok")))
+        log("Const 事件推送 %d 条：%s（响应 ok=%s）" % (len(mapped), decisions or ev_res, ev_res.get("ok")))
     else:
-        log("本轮无新事件（关键词已全量覆盖 %d 个）" % len(kw_payload["keywords"]))
+        log("本轮无 Const 新事件")
 
     save_cursor(data.get("cursor"))
     return True

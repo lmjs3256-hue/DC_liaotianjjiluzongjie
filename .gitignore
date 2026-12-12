@@ -39,3 +39,4 @@ tgctl.log
 tg_guard.log
 dtt_realtime.log
 dtt_pushctl.log
+dtt_push_guard.log

@@ -26,6 +26,7 @@
   - start 拉起用的是 pythonw + DETACHED|NO_WINDOW，不弹控制台、不动 Edge 窗口。
 """
 
+import ctypes
 import json
 import os
 import re
@@ -36,9 +37,12 @@ from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PUSH = os.path.join(HERE, "dtt_realtime_push.py")
+GUARD = os.path.join(HERE, "dtt_push_guard.py")
 PID_FILE = os.path.join(HERE, "dtt_realtime.pid")
+GUARD_PID_FILE = os.path.join(HERE, "dtt_push_guard.pid")
 CURSOR_FILE = os.path.join(HERE, "exports", "_dtt_realtime_cursor.json")
 LOG_FILE = os.path.join(HERE, "dtt_realtime.log")
+GUARD_LOG_FILE = os.path.join(HERE, "dtt_push_guard.log")
 CTL_LOG = os.path.join(HERE, "dtt_pushctl.log")
 
 PROJ_TAG = os.path.basename(HERE)
@@ -102,10 +106,54 @@ def _running_pid():
     pid = _read_pid()
     if pid and _alive(pid):
         return pid
-    found = _procs()
+    found = _procs()          # 走 _procs()，保持既有测试 mock 入口兼容
     if found:
         return sorted(found)[0]
     return None
+
+
+def _procs_for(keyword):
+    """列出命令行同时含 keyword 与项目目录名的 python 进程 pid（排除自己）。
+
+    v1.30.67：从原 _procs() 抽出来，守护进程也要按同样规则精确识别。
+    """
+    ps = (
+        "Get-CimInstance Win32_Process -Filter \"Name='python.exe' OR Name='pythonw.exe'\" | "
+        "Where-Object { $_.CommandLine -and $_.CommandLine -like '*%s*' -and "
+        "$_.CommandLine -like '*%s*' } | ForEach-Object { $_.ProcessId }"
+        % (keyword, PROJ_TAG)
+    )
+    pids = set()
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+            capture_output=True, text=True, timeout=25, creationflags=NO_WINDOW,
+        ).stdout
+        for line in (out or "").splitlines():
+            line = line.strip()
+            if line.isdigit() and int(line) != os.getpid():
+                pids.add(int(line))
+    except Exception:
+        pass
+    return pids
+
+
+def _procs():
+    """推送进程列表（保持旧接口，供既有测试/调用）。"""
+    return _procs_for("dtt_realtime_push.py")
+
+
+def _guard_pid():
+    """当前活着的推送守护 pid；无则 None。"""
+    try:
+        with open(GUARD_PID_FILE, "r", encoding="utf-8") as f:
+            pid = int((f.read() or "0").strip() or 0)
+    except Exception:
+        pid = 0
+    if pid and _alive(pid):
+        return pid
+    found = _procs_for("dtt_push_guard.py")
+    return sorted(found)[0] if found else None
 
 
 def _pythonw():
@@ -143,11 +191,18 @@ def _cursor_text():
 
 def status():
     pid = _running_pid()
-    if pid:
-        lines = ["✅ DDT 实时推送运行中（pid %d）" % pid, _cursor_text()]
+    gpid = _guard_pid()
+    if gpid:
+        lines = ["✅ 推送守护运行中（pid %d，崩溃会自动重拉推送）" % gpid]
     else:
-        lines = ["⏹ DDT 实时推送未运行", _cursor_text(),
-                 "开机自启：启动文件夹 DTT_Realtime_Push_Autostart.vbs（登录后台拉起）"]
+        lines = ["⏹ 推送守护未运行（进程掉了不会自动恢复；"
+                 "恢复：Start-ScheduledTask -TaskName DTT_Push_Guard）"]
+    if pid:
+        lines.append("✅ DDT 实时推送运行中（pid %d）" % pid)
+    else:
+        lines.append("⏹ DDT 实时推送未运行%s" %
+                     ("（守护在跑，稍后会重拉）" if gpid else ""))
+    lines.append(_cursor_text())
     tail = _tail(LOG_FILE, 8)
     if tail:
         lines.append("---- dtt_realtime.log 最近 %d 行 ----" % len(tail))
@@ -210,17 +265,39 @@ def start(wait=20):
     return 3
 
 
-def stop():
+def stop(include_guard=True):
+    """停止推送。v1.30.67：必须先停守护，否则守护 10 秒内把推送拉回来。"""
     killed = []
+    # 1) 先停守护（否则它会立刻重拉推送，形成"停不掉"）
+    if include_guard:
+        gpid = _guard_pid()
+        guard_targets = _procs_for("dtt_push_guard.py")
+        if gpid:
+            guard_targets.add(gpid)
+        for p in sorted(guard_targets):
+            try:
+                subprocess.run(["taskkill", "/F", "/PID", str(p)],
+                               capture_output=True, timeout=20, creationflags=NO_WINDOW)
+                killed.append("守护 %d" % p)
+            except Exception:
+                pass
+        try:
+            if os.path.exists(GUARD_PID_FILE):
+                os.remove(GUARD_PID_FILE)
+        except Exception:
+            pass
+        if guard_targets:
+            time.sleep(1.5)   # 等守护彻底死透，再停推送，避免抢拉
+    # 2) 再停推送进程
     pid = _read_pid()
-    targets = _procs()
+    targets = _procs_for("dtt_realtime_push.py")
     if pid and _alive(pid):
         targets.add(pid)
     for p in sorted(targets):
         try:
             subprocess.run(["taskkill", "/F", "/PID", str(p)],
                            capture_output=True, timeout=20, creationflags=NO_WINDOW)
-            killed.append(p)
+            killed.append("推送 %d" % p)
         except Exception:
             pass
     try:
@@ -230,9 +307,9 @@ def stop():
         pass
     left = _running_pid()
     if killed:
-        print("已停止实时推送进程：%s" % ", ".join(str(p) for p in killed))
+        print("已停止：%s" % ", ".join(killed))
     else:
-        print("没有在运行的实时推送进程。")
+        print("没有在运行的推送/守护进程。")
     print("结果：%s" % ("❌ 仍有进程在跑" if left else "✅ 已全部停止"))
     return 4 if left else 0
 

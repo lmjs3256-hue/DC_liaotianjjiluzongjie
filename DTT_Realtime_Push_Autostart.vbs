@@ -1,14 +1,15 @@
-' DDT realtime push autostart (v1.69) - launched by Windows at logon.
-' Starts dtt_realtime_push.py with pythonw (GUI subsystem, no console window).
-' A named mutex inside the script guarantees a single instance, so this and a
-' manual /push start can never run two pushers over the same cursor.
+' DDT realtime push guard autostart (v1.71) - launched by Windows at logon.
+' Starts dtt_push_guard.py with pythonw (GUI subsystem, no console window).
+' The guard owns dtt_realtime_push.py and auto-restarts it on crash.
+' A named mutex inside the guard guarantees a single guard instance, so this
+' vbs and the DTT_Push_Guard scheduled task never run two guards / two pushers.
 ' Only the Python console is hidden; the logged-in Edge CDP window is untouched.
 Option Explicit
 
 Dim fso, ws, dir, pyw, script
 
 dir    = "D:\UGit\DC_price_talkzongjie\DC_liaotianjjiluzongjie"
-script = dir & "\dtt_realtime_push.py"
+script = dir & "\dtt_push_guard.py"
 pyw    = "C:\Users\Administrator\.workbuddy\binaries\python\versions\3.13.12\pythonw.exe"
 
 Set fso = CreateObject("Scripting.FileSystemObject")
@@ -24,5 +25,5 @@ End If
 ws.CurrentDirectory = dir
 ws.Environment("PROCESS")("DTT_CDP_PORT") = "9444"
 
-' 0 = hide console, False = do not wait for the pusher to exit
+' 0 = hide console, False = do not wait for the guard to exit
 ws.Run """" & pyw & """ """ & script & """", 0, False

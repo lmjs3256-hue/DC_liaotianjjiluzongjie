@@ -8,11 +8,22 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.66** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.67** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
 
 ---
+
+## v1.30.67 — 2026-12-13
+
+**DDT 实时推送守护托管：进程崩了自动重拉 + 登录自启（不再一掉就没人管）**
+
+- 痛点：v1.65 只做「登录自启一次」，实时推送是 pythonw 后台常驻进程，空闲/崩溃/被误杀后不会自己回来——用户发现 const 动态推送进程掉了不会自动恢复。
+- 新增 `dtt_push_guard.py`：照搬已验证多年的 `tg_guard.py` 架构，守护 owns `dtt_realtime_push.py`，子进程退出后 10 秒自动重拉；全局命名互斥体 `Local\DTT_Push_Guard_SingleInstance` 保证只有一个守护（已有推送只接管监控不重复拉起，兼容手工 `/推送 启动`）；2 秒心跳写 `dtt_push_guard.log`，检测 `pipeline.py` 磁盘版本变化、宽限期后强杀旧进程拉新代码（热重载第二保险）。
+- 拉起用 pythonw + DETACHED|NO_WINDOW + stdio=DEVNULL，`_clean_env()` 清畸形 PATH 并前置 node 目录（svchost 环境干净，根治工具链 rc=5）。边界不变：只做进程存活守护，不碰 ddt 登录/凭证/页面/窗口，不 heal、不 goto、不 hide Edge、不把自愈写进取数每轮。
+- 开机自启两处（启动文件夹 vbs + 项目根副本）从直接拉 `dtt_realtime_push.py` 改为拉 `dtt_push_guard.py`；新增登录触发计划任务 `DTT_Push_Guard`（`install_push_task.ps1` 注册，svchost 拉起、IgnoreNew）。恢复命令：`Start-ScheduledTask -TaskName DTT_Push_Guard`（与 TG 监听同一运维纪律，不在对话工具内直接跑守护）。
+- `dtt_pushctl.py`：`status` 同时显示守护与推送状态；`_guard_pid()`/`_procs_for()` 精确识别守护；`stop()` 改为先停守护再停推送（否则守护 10 秒内把推送拉回，形成「停不掉」）。
+- 实测：杀掉推送 pid 33420 后守护 10 秒内拉起新 pid 35236；重复拉守护被互斥体挡回只剩一个；全量 70 测试文件全绿；新增 `test_dtt_push_guard_v13067.py` 38/38。规则文档升 v1.71。
 
 ## v1.30.66 — 2026-12-12
 

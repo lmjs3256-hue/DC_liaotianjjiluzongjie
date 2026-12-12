@@ -21,7 +21,7 @@ def ck(cond, name):
     (PASS if cond else FAIL).append(name)
 
 
-ck(P.__version__ in ("1.30.65", "1.30.66"), "版本号 1.30.65")
+ck(P.__version__ in ("1.30.65", "1.30.66", "1.30.67"), "版本号 1.30.65")
 
 # ===== 1) 单例互斥体：同进程内重复 acquire 必须失败 =====
 # 线上常驻进程持有正式 mutex，测试改用唯一名隔离，避免与线上进程相互干扰。
@@ -86,7 +86,7 @@ with tempfile.TemporaryDirectory() as td:
             rc = C.status()
         ck(rc == 1, "控制台 status 未运行返回 1")
         ck("未运行" in buf.getvalue(), "控制台 status 文案含未运行")
-        ck("自启" in buf.getvalue(), "控制台 status 提示开机自启来源")
+        ck("Start-ScheduledTask" in buf.getvalue(), "控制台 status 提示守护恢复命令（v1.71）")
     finally:
         C.PID_FILE, C.CURSOR_FILE, C.LOG_FILE = old_pid, old_cur, old_log
         C._procs = old_procs
@@ -119,7 +119,7 @@ ck(os.path.exists(startup), "启动文件夹有自启 vbs")
 if os.path.exists(startup):
     with open(startup, encoding="utf-8", errors="replace") as f:
         body = f.read()
-    ck("dtt_realtime_push.py" in body, "自启 vbs 指向推送脚本")
+    ck("dtt_push_guard.py" in body, "自启 vbs 指向推送守护（v1.71）")
     ck("DTT_CDP_PORT" in body and "9444" in body, "自启 vbs 设置 CDP 端口")
     ck("0,False" in body.replace(" ", ""), "自启 vbs 隐藏控制台且不等待")
 

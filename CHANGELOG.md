@@ -8,11 +8,21 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.67** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.68** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
 
 ---
+
+## v1.30.68 — 2026-12-13
+
+**登录态自动维持（守护侧巡检 + 凭证过期自动续期）+ 守护自身崩溃自恢复**
+
+- 用户要求「登录也设置自动登录」。此前 heal 只在拉起 Edge 时调一次，Edge 端口一直通、但页面 session 掉/过期时守护只 ping 端口不补登录，实时推送按边界又不登录 → 一直「DDT 未登录」，只能手动 heal。
+- `dtt_cdp_guard.py` 加独立后台 daemon 巡检线程（不阻塞 Edge 主循环）：`ensure_login()` 三段式——probe 判登录态（必须 `hasSession && apiStatus==200`）→ 未登录先 heal 注入落盘凭证 → 仍无效则用 config.json 的 `dtt_email/dtt_password` 经真人 Edge `dtt_cdp.js login` 真登录并落盘新凭证；失败指数退避 300-900s 防风控。`DTT_LOGIN_CHECK_INTERVAL`（默认 60s）可调、`DTT_AUTO_LOGIN=0` 可关。实测：页面 `/login`+无 session → 自动注入恢复 → 首页+apiStatus200 → 实时推送下一轮从「未登录」转为正常取数。
+- **边界不变**：实时取数脚本 `realtime` 仍不登录/不注入/不把自愈写进每轮；登录统一由守护侧负责。守护 `log()` 同时 tee 到 `dtt_cdp_guard.log`（pythonw 无 stdout，便于排障）；互斥体获取改为 `acquire_mutex()` 只在 main 调用，消除 import 副作用。
+- **守护自身崩溃自恢复**：新增登录触发计划任务 `DTT_CDP_Guard`（`install_cdp_task.ps1` + `run_cdp_guard.ps1`）。包装脚本设专用 profile/端口环境变量后带重启循环 owns pythonw——实测 Task Scheduler 的 RestartCount 对"等待型包装脚本被杀子后正常退出"不触发，改为父 powershell 自循环重拉（杀 pythonw 后约 17s 自动拉起，已实测）。启动文件夹 vbs 同改走包装脚本，双入口靠互斥体保唯一。恢复命令 `Start-ScheduledTask -TaskName DTT_CDP_Guard`，禁止工具内直接拉进程。
+- 回归：新增 `test_dtt_auto_login_v13068.py` 32/32；全量 71 测试文件全绿；规则文档升 v1.72。
 
 ## v1.30.67 — 2026-12-13
 

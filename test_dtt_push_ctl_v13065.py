@@ -21,7 +21,7 @@ def ck(cond, name):
     (PASS if cond else FAIL).append(name)
 
 
-ck(P.__version__ in ("1.30.65", "1.30.66", "1.30.67"), "版本号 1.30.65")
+ck(P.__version__ in ("1.30.65", "1.30.66", "1.30.67", "1.30.68"), "版本号 1.30.65")
 
 # ===== 1) 单例互斥体：同进程内重复 acquire 必须失败 =====
 # 线上常驻进程持有正式 mutex，测试改用唯一名隔离，避免与线上进程相互干扰。
@@ -73,11 +73,13 @@ ck(C.CURSOR_FILE.endswith("_dtt_realtime_cursor.json"), "游标文件与推送�
 with tempfile.TemporaryDirectory() as td:
     old_pid, old_cur, old_log = C.PID_FILE, C.CURSOR_FILE, C.LOG_FILE
     old_procs = C._procs
+    old_guard = C._guard_pid
     C.PID_FILE = os.path.join(td, "no.pid")
     C.CURSOR_FILE = os.path.join(td, "no_cursor.json")
     C.LOG_FILE = os.path.join(td, "no.log")
-    # 线上常驻进程存在，mock 进程列表为空以隔离测"未运行"分支。
+    # 线上常驻进程/守护存在，mock 掉以隔离测"未运行"分支（守护未运行才提示恢复命令）。
     C._procs = lambda: set()
+    C._guard_pid = lambda: None
     try:
         import io
         from contextlib import redirect_stdout
@@ -90,6 +92,7 @@ with tempfile.TemporaryDirectory() as td:
     finally:
         C.PID_FILE, C.CURSOR_FILE, C.LOG_FILE = old_pid, old_cur, old_log
         C._procs = old_procs
+        C._guard_pid = old_guard
 
 # ===== 4) 控制台子命令别名表（本地复制分发逻辑做校验，不真跑进程）=====
 _ALIAS = {

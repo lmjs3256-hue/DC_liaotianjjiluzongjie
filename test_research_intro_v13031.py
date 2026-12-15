@@ -80,13 +80,13 @@ check("业务复核走定向提示", SR._BUSINESS_RECHECK_PROMPT in calls, str(c
 check("业务复核采用新描述", "企业级视频审查与剪辑自动化" in intro, intro)
 check("业务复核记录旧描述", changed == "逐帧视频精加工", changed)
 
-# 4) 业务复核失败：如实写待复核，绝不编造
+# 4) 业务复核失败：如实写未知，绝不编造
 def broken_llm(_body, **kwargs):
     raise RuntimeError("mock upstream down")
 
 
 intro, changed = SR._project_intro_block(dict(META), feedback="业务改做存储", llm=broken_llm)
-check("复核失败写待复核", "业务描述待复核" in intro, intro)
+check("复核失败写未知", "SN117 everyframe.studio：未知。" in intro, intro)
 check("复核失败仍记录旧描述", changed == "逐帧视频精加工", changed)
 
 # 6) v1.30.33：英文/笼统描述自检——用本次素材重写具体中文，不照抄、不烧无谓 token
@@ -116,15 +116,15 @@ intro, changed = SR._project_intro_block(
     dict(META), llm=lambda *a, **k: calls.append(1) or "错", text_block="素材充足")
 check("短而具体不复核", not calls and "逐帧视频精加工" in intro, intro)
 
-# 复核吐英文 / 无素材：写待复核，绝不把英文塞进报告
+# 复核吐英文 / 无素材：写未知，绝不把英文塞进报告
 intro, changed = SR._project_intro_block(
     {"sn": 132, "name": "kitani", "desc": "Uncensored language models for kitani.ai."},
     llm=lambda *a, **k: "Still English models", text_block="素材")
-check("复核吐英文走待复核", "业务描述待复核" in intro and "Still English" not in intro, intro)
+check("复核吐英文走未知", "未知" in intro and "Still English" not in intro, intro)
 intro, changed = SR._project_intro_block(
     {"sn": 132, "name": "kitani", "desc": "Uncensored language models for kitani.ai."},
     llm=lambda *a, **k: "不该被调用", text_block="")
-check("无素材不照抄英文", "业务描述未获取" in intro and "Uncensored" not in intro, intro)
+check("无素材不照抄英文", "未知" in intro and "Uncensored" not in intro, intro)
 
 # 旧版 llm 包装只收位置参数 sp：复核调用必须兼容，否则线上直接写「待复核」
 _pos_ok = []

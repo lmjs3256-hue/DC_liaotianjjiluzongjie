@@ -200,8 +200,10 @@ _BUSINESS_RECHECK_PROMPT = (
     "**禁止「去中心化创作者经济」「开放平台」「AI 生态」这类笼统口号**；"
     "素材里的英文表述要译成中文，不许照抄英文；"
     "不要写来源、不要写推理过程、不要写「可能/或将」；"
+    "**直接输出介绍正文**，禁止输出「我将/我会/我将以…为依据/根据素材/提炼一句/避免…」"
+    "这类自我陈述、计划或操作说明，整句不许出现「我」字；"
     "别照抄【知识库旧描述】，也不要因为它笼统就说「待复核」——"
-    "**要自己从素材里提炼**；只有素材里完全找不到任何业务线索时才写「业务描述待复核」。"
+    "**要自己从素材里提炼**；素材不足或提炼不出具体业务时只写「未知」，不拼凑字数。"
     "不要重复写项目名（模板已有），也不要写「是 Bittensor 子网」「依托 Bittensor N 号子网」"
     "这类套话，整份报告都在讲子网。"
 )
@@ -215,6 +217,48 @@ _GENERIC_INTRO_WORDS = (
 )
 _NO_RECHECK_INTRO = ("待复核",)
 
+# v1.30.71：复核模型偶尔把「一句项目介绍」写成自我陈述/工作计划
+# （SN43 实测：「我将以 Graphite 官方 GitHub README 为主要依据，结合素材中可核实的信息，
+# 提炼一句具体、客观的中文项目介绍，避免…」）。这类句子没有业务信息，只烧 token。
+# 校验不通过一律写「未知」，不重试、不拼凑。
+_INTRO_UNKNOWN = "未知"
+_INTRO_META_PATTERNS = (
+    "我将", "我会", "我打算", "我先", "下面我", "本次我", "以下是", "我",
+    "根据要求", "按要求", "经过分析", "结合素材", "根据素材", "依据素材",
+    "素材中", "本次抓取", "主要依据", "提炼一句", "提炼", "避免",
+    "不写", "不要写", "只输出", "输出一句", "校对", "说明", "推理过程",
+    "README", "GITHUB", "业务描述待复核",
+)
+# 一句话项目介绍至少要有一个业务信号；没有就是空话，按「未知」处理。
+_INTRO_CONCRETE_HINTS = (
+    "提供", "服务", "产品", "面向", "用于", "帮助", "支持", "开发", "训练",
+    "推理", "存储", "算力", "计算", "数据", "模型", "api", "工具", "平台",
+    "应用", "网络", "交易", "结算", "撮合", "营销", "检索", "搜索", "验证",
+    "矿工", "验证人", "节点", "视频", "图像", "音频", "文本", "文档", "智能体",
+    "代理", "浏览器", "云", "软件", "硬件", "回购", "销毁", "代码", "开源",
+    "任务", "奖励", "激励", "评分", "训练数据", "数据集",
+)
+
+
+def _intro_is_concrete(line):
+    """复核输出必须是具体业务介绍，不能是自我陈述/操作说明/空话。"""
+    s = (line or "").strip()
+    low = s.lower()
+    if not s or len(s) > 100 or len(re.findall(r"[\u4e00-\u9fff]", s)) < 6:
+        return False
+    if any(p.lower() in low for p in _INTRO_META_PATTERNS):
+        return False
+    return any(h in low for h in _INTRO_CONCRETE_HINTS)
+
+
+def _intro_pick_line(raw):
+    """从复核输出里挑第一句合格的介绍；整段都是说明/空话就返回空串。"""
+    for line in (raw or "").splitlines():
+        cand = re.sub(r"\s+", " ", line).strip().strip('"“”').strip().rstrip("。. ")
+        if _intro_is_concrete(cand):
+            return cand
+    return ""
+
 
 def _intro_needs_recheck(desc):
     """判断旧业务描述是否差到必须重写（英文/极短/笼统口号/占位未获取）。"""
@@ -222,7 +266,7 @@ def _intro_needs_recheck(desc):
     if not s:
         # 空描述不是「复核后仍不可用」，而是知识库/链上都没给——
         # 有 GitHub README / 本次素材就该试着补具体业务（SN33 反例）。
-        # 没有素材时不调模型，由调用方写「业务描述未获取」（SN130）。
+        # 没有素材时不调模型，由调用方写「未知」（SN130）。
         return True
     if s.startswith(_NO_RECHECK_INTRO):
         return False
@@ -298,7 +342,7 @@ def _project_intro_block(meta, feedback="", llm=None, text_block="", log=print,
     默认**不调模型**：知识库/档案里的中文描述够用就不烧 token。
     两种情况才用本次已抓素材做一次定向复核：① 人工反馈说业务变了；
     ② 旧描述是英文/极短/笼统口号（SN132 英文、SN93「去中心化创作者经济」）。
-    复核失败就写「待复核」，绝不拿英文或口号冒充已核实。
+    复核失败或输出自我陈述/空话就写「未知」，绝不拿英文、口号或模型自述冒充已核实。
     """
     sn = int(meta.get("sn") or 0)
     name = (meta.get("name") or "").strip() or "未收录"
@@ -314,19 +358,19 @@ def _project_intro_block(meta, feedback="", llm=None, text_block="", log=print,
         if not old:
             readme_intro = _github_readme_intro(meta, log=log)
     material = " ".join(x for x in (readme_intro, (text_block or "").strip()) if x)
-    # 旧描述是英文/口号/占位：没有素材就如实写「未获取」，不照抄英文；
+    # 旧描述是英文/口号/占位：没有素材就如实写「未知」，不照抄英文；
     # 有素材才复核。占位描述本身保持不变（SN130）。
     if poor_intro and not by_feedback and not material \
             and not desc.startswith(("业务描述", "未获取", "未知", "未收录", "待复核")):
         log("项目介绍质量自检：SN%d 旧描述非中文且本次无素材，写未获取（不照抄英文）" % sn)
-        desc = "业务描述未获取"
+        desc = _INTRO_UNKNOWN
         changed_from = old
     need_recheck = by_feedback or (poor_intro and bool(material))
     # 描述为空、又没抓到 README、也没用户反馈：确实没有业务线索（SN130），
     # 不拿链上数字去「复核」编一句，直接保持未获取。
     if not old and not by_feedback and not readme_intro:
         need_recheck = False
-        desc = "业务描述未获取"
+        desc = _INTRO_UNKNOWN
     if need_recheck:
         if by_feedback:
             log("人工业务反馈：重新复核 SN%d 当前业务（不直接沿用旧描述）" % sn)
@@ -346,7 +390,7 @@ def _project_intro_block(meta, feedback="", llm=None, text_block="", log=print,
             "【本次抓取素材（节选）】\n%s"
             % (sn, name, old or "未收录",
                feedback or "无（本次为介绍质量自检：旧描述不可用，"
-                           "请仅根据素材原创一句具体中文介绍，不要输出「业务描述待复核」）",
+                           "请仅根据素材原创一句具体中文介绍；素材不足只写「未知」，不要写计划或说明）",
                _excerpt))
         try:
             if llm:
@@ -359,21 +403,21 @@ def _project_intro_block(meta, feedback="", llm=None, text_block="", log=print,
                     raw = llm(payload, _BUSINESS_RECHECK_PROMPT) or ""
             else:
                 raw = ""
-            line = re.sub(r"\s+", " ", raw).strip().strip('"“”').split("\n")[0].strip().rstrip("。. ")
-            if (not line or len(line) > 100 or "业务描述待复核" in line
-                    or len(re.findall(r"[\u4e00-\u9fff]", line)) < 6
-                    or any(p in line.lower() for p in _RESEARCH_META_PATTERNS)):
-                raise RuntimeError("复核输出不可用：%s" % line[:40])
+            # SN43 事故：模型把「一句介绍」写成「我将以…为依据，提炼一句…避免…」，
+            # 旧闸门只看长度/中文数，放行无信息量的自我陈述。新口径：从输出里挑第一句
+            # 真正带业务信号的介绍；整段都是说明/空话就直接「未知」，不重试、不拼凑。
+            line = _intro_pick_line(raw)
+            if not line or any(p in line.lower() for p in _RESEARCH_META_PATTERNS):
+                raise RuntimeError("复核输出无有效业务介绍：%s" % (line or raw)[:40])
             desc = line
-            # 旧描述为空时也要写回档案，否则下期又退回「未获取」，每次都重读 README。
+            # 旧描述为空时也要写回档案，否则下期又退回「未知」，每次都重读 README。
             changed_from = old or "（原为空，README/素材复核）"
         except Exception as e:
-            log("业务复核失败（%s），项目介绍写待复核" % e)
-            desc = ("业务描述待复核（用户反馈：%s）" % feedback if by_feedback
-                    else "业务描述待复核（旧描述非中文或过于笼统）")[:60].rstrip("。. ")
+            log("业务复核失败（%s），项目介绍写未知" % e)
+            desc = _INTRO_UNKNOWN
             changed_from = old
     if not desc:
-        desc = "业务描述未获取"
+        desc = _INTRO_UNKNOWN
     # 整份报告都在讲 Bittensor 子网，介绍里不再重复「是 Bittensor 子网」这类套话。
     # 知识库/复核结果偶尔自带这句，也一并清掉，避免同一句在报告里出现两次。
     desc = re.sub(r"(?:是|为)\s*Bittensor\s*(?:的)?\s*(?:一个)?\s*子网[，,]?\s*",
@@ -384,14 +428,14 @@ def _project_intro_block(meta, feedback="", llm=None, text_block="", log=print,
     if name and desc.lower().startswith(name.lower()):
         desc = desc[len(name):].lstrip("，,：: 为是").strip()
     if not desc:
-        desc = "业务描述未获取"
+        desc = _INTRO_UNKNOWN
     if desc.startswith("SN"):
         line = desc
     else:
         line = "SN%d %s：%s。" % (sn, name, desc)
     # 复核成功才写回 meta，让 attach_research 同步档案 biz，下期沿用中文新描述；
-    # 失败时的「待复核」不写回，避免把旧档覆盖成待复核状态。
-    if changed_from and not desc.startswith(("业务描述待复核", "业务描述未获取")):
+    # 失败时的「未知」不写回，避免把旧档覆盖成占位状态。
+    if changed_from and not desc.startswith(("未知", "业务描述待复核", "业务描述未获取")):
         meta["desc"] = desc
     return "**🎯 项目介绍**\n" + line, changed_from
 

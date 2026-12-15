@@ -21,7 +21,7 @@ def ck(cond, name):
     (PASS if cond else FAIL).append(name)
 
 
-ck(P.__version__ in ("1.30.67", "1.30.68", "1.30.69", "1.30.70"), "流水线版本 v1.30.67+")
+ck(P.__version__ in ("1.30.67", "1.30.68", "1.30.69", "1.30.70", "1.30.71"), "流水线版本 v1.30.67+")
 
 # ===== 1) 守护常量与单实例互斥体 =====
 ck(G.GUARD_MUTEX == "Local\\DTT_Push_Guard_SingleInstance", "守护互斥体名固定")

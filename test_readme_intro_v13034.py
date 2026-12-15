@@ -3,14 +3,14 @@
 """v1.30.34：知识库/链上无业务描述时，从 GitHub README 补项目介绍。
 
 SN33 反例：subnets.json 的 desc 为空、链上身份也没给描述，
-旧逻辑 _intro_needs_recheck('') 直接 return False → 不复核 → 写「业务描述未获取」。
+旧逻辑 _intro_needs_recheck('') 直接 return False → 不复核 → 写「未知」。
 但仓库 README 里写得清清楚楚（低成本结构化数据/语义标注管道），
 WorkBuddy 能读 README 所以查得到，脚本只读 releases/commits 就漏了。
 
 回归点：
   1. 空描述 + README 命中 → 触发复核，产出具体中文介绍；
   2. 复核成功写回 meta，changed_from 非空（下期沿用档案 biz，不反复读 README）；
-  3. 空描述 + 无 README（SN130）→ 保持「未获取」，不拿链上数字编一句；
+  3. 空描述 + 无 README（SN130）→ 保持「未知」，不拿链上数字编一句；
   4. README 解析：只取介绍段，剔除 badge / 目录 / 代码块 / 图片。
 """
 import os
@@ -62,7 +62,7 @@ intro2, changed2 = SR._project_intro_block(
     text_block="链上区块 9606311；价格 0.004881 τ；Owner Cut 18%",
     log=lambda *a: None)
 check("无 README 不调模型", not calls2, str(calls2))
-check("无来源仍写未获取", "业务描述未获取" in intro2, intro2)
+check("无来源仍写未知", "SN130 Unknown：未知。" in intro2, intro2)
 
 
 # 3) README 解析：从本地样本提取介绍段，剔除 badge/目录/代码块

@@ -489,6 +489,19 @@ COMMUNITY_SYSTEM_PROMPT = (
     "- 输出前逐条自检：把每条译文当中文读一遍，凡是「投资痛苦」「降低痛苦」这类生硬直译、"
     "或读起来不像人话的词组，一律改成符合中文表达习惯的意译。\n"
     "\n"
+    "【相对时间必须换算成绝对日期（v1.30.70 硬性）】\n"
+    "- 输入里每条消息都带北京时间 `YYYY-MM-DD HH:MM`。原文出现 tomorrow / yesterday / today / "
+    "明日 / 昨日 / 今日 / 本周 / 下周 / 周X / next week 等相对时间时，"
+    "必须以**该条消息自己的日期（北京时间）**为基准，换算成具体日期 `YYYY-MM-DD` 后再写进日报，"
+    "禁止原样照抄「明日上线」「昨日宣布」这类没有日期的表达。\n"
+    "- 能唯一换算的写死日期。例：2026-12-15 的发言说 \"Release 505 goes live tomorrow\"，"
+    "日报必须写「计划于 **2026-12-16** 上线」；原文若未给具体钟点，补「具体时刻原文未说明」，"
+    "不得自行推测小时或分钟。\n"
+    "- 不能唯一换算的模糊区间（如 \"in the following weeks\"）保留相对说法，"
+    "但必须挂上发言日期作锚点，写成「自 2026-12-15 起数周内」。\n"
+    "- 输出前自检：全文搜一遍 明日/昨日/今日/tomorrow/yesterday/本周/下周，"
+    "凡是能换算的都改成 YYYY-MM-DD，改不掉才允许保留并写明原因。\n"
+    "\n"
     "【排版与篇幅（飞书/TG 双平台通用）】\n"
     "- 关键主体 **加粗**：人物、**SN编号/子网名**、代币、事件、关键数字。\n"
     "- emoji 标程度：🔥 热点、✅ 落地、⚠️ 风险/待确认、📌 关注、❌ 利空。\n"
@@ -697,6 +710,11 @@ def build_input(payload, cfg=None):
     _bs, _be = bounds.get("start"), bounds.get("end")
     def _bstr(ts):
         return datetime.datetime.fromtimestamp(ts, TZ).strftime("%m-%d %H:%M") if ts else "?"
+    # v1.30.70：消息时间必须带完整日期，模型才能把 tomorrow/昨日 等相对时间
+    # 换算成绝对日期。occurredAt 是毫秒；bounds 的 start/end 是秒，勿混用。
+    def _mstr(ms):
+        return (datetime.datetime.fromtimestamp(ms / 1000, TZ).strftime("%Y-%m-%d %H:%M")
+                if ms else "????-??-?? ??:??")
     _range = ("%s → %s" % (_bstr(_bs), _bstr(_be))) if _bs and _be else "所选日 00:00 → 当前"
     lines = [
         "平台：dtt 关键词监控（Twitter/X · Telegram · Discord）",
@@ -710,7 +728,7 @@ def build_input(payload, cfg=None):
         "【子网名称对照（写「编号+名字」时用，查不到就只写编号）】",
         "  ".join("SN%d %s" % (s, names[s]) for s in ordered if s in names) or "（暂无）",
         "",
-        "===== 按子网分组的当日消息（每条已标平台+发言人；时间按北京时间）=====",
+        "===== 按子网分组的当日消息（每条已标平台+发言人；时间为北京时间 YYYY-MM-DD HH:MM）=====",
     ]
     for sn in ordered:
         nm = names.get(sn, "")
@@ -725,7 +743,7 @@ def build_input(payload, cfg=None):
                 continue
             seen.add(key)
             t = e.get("occurredAt")
-            tstr = datetime.datetime.fromtimestamp(t / 1000, TZ).strftime("%H:%M") if t else "??:??"
+            tstr = _mstr(t)
             plat = PLAT_CN.get(e.get("platform"), e.get("platform") or "未知")
             author = _clean(_display_author(e.get("author"), cfg), 40)
             content = _clean(e.get("content"))
@@ -756,7 +774,7 @@ def build_input(payload, cfg=None):
                 continue
             seen.add(key)
             t = e.get("occurredAt")
-            tstr = datetime.datetime.fromtimestamp(t / 1000, TZ).strftime("%H:%M") if t else "??:??"
+            tstr = _mstr(t)
             plat = PLAT_CN.get(e.get("platform"), e.get("platform") or "未知")
             author = _clean(_display_author(e.get("author"), cfg), 40)
             lines.append("- [%s][%s] <%s>%s %s" % (tstr, plat, author, _input_meta(e), _clean(e.get("content"))))
@@ -777,7 +795,7 @@ def build_input(payload, cfg=None):
             continue
         _seen_key.add(k)
         t = e.get("occurredAt")
-        tstr = datetime.datetime.fromtimestamp(t / 1000, TZ).strftime("%H:%M") if t else "??:??"
+        tstr = _mstr(t)
         plat = PLAT_CN.get(e.get("platform"), e.get("platform") or "未知")
         key_lines.append("- [%s][%s] <%s>（%s）%s %s"
                          % (tstr, plat, _clean(_display_author(e.get("author"), cfg), 40),
@@ -809,16 +827,16 @@ def build_input(payload, cfg=None):
         es.sort(key=lambda x: (-_relevance(x, cfg), -(x.get("occurredAt") or 0)))
         cap = 3 if any(_key_author_hit(x, cfg) for x in es) else 1
         for e in es[:cap]:
-            all_lines.append("- <%s>%s %s" % (_clean(author, 30), _input_meta(e),
-                                              _clean(e.get("content"), 120)))
+            all_lines.append("- [%s] <%s>%s %s" % (
+                _mstr(e.get("occurredAt")), _clean(author, 30), _input_meta(e),
+                _clean(e.get("content"), 120)))
     if all_lines:
         lines.append("\n===== 当日全部人物与消息（%d 位发言人，%d 条代表发言；"
                      "已剔除 %d 条与 Bittensor 无关的噪声）=====\n"
                      "以下每位都是「当天有动态且与 Bittensor 子网相关」的发言人，"
                      "每人已留其最有信息量的发言（关键人物多留），人物节须逐个点名这 %d 位；"
                      "禁止把人名串成一行。"
-                     % (_n_people, len([l for l in all_lines if l.startswith("- <")]),
-                        _skipped, _n_people))
+                     % (_n_people, len(all_lines), _skipped, _n_people))
         lines.extend(all_lines)
 
     # 附历史档案/投研参考块（复用 v1.17.0 的交叉核对能力）

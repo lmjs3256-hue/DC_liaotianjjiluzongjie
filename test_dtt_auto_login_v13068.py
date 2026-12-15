@@ -20,7 +20,7 @@ def ck(cond, name):
     (PASS if cond else FAIL).append(name)
 
 
-ck(P.__version__ == "1.30.68", "版本号 v1.30.68")
+ck(P.__version__ in ("1.30.68", "1.30.69"), "版本号 v1.30.68+")
 
 # ===== 1) 登录态判定：必须 apiStatus==200 =====
 ck(G._login_ok({"ok": True, "hasSession": True, "apiStatus": 200}) is True, "token+API200 = 已登录")

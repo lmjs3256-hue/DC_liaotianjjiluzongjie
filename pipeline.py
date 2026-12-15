@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.68"
+__version__ = "1.30.69"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -136,6 +136,29 @@ def _opener_for(url):
     if _is_direct_host(host) and not (_CFG and _CFG.get("llm_direct") is False):
         return urllib.request.build_opener(urllib.request.ProxyHandler({}))
     return _opener()
+
+
+def _alt_opener_for(url, primary=None):
+    """构造与主通道相反的备用通道 opener，供网络层抖动时切换（v1.30.69）。
+
+    背景（2026-12-15 SN92 投研实测）：中转网关 api.engy.ai 被判为境外→走代理
+    127.0.0.1:7890，Clash 节点偶发 SSL EOF / connection reset，三次尝试全挂；
+    同一时刻同一端点直连却 HTTP 200。主通道单条死到底是个坑。
+
+    主通道由 _opener_for(url) 决定（境内直连 / 境外代理）。备用通道取反：
+      主=代理 → 备=直连；主=直连 → 备=代理。
+    构造失败（如测试 mock 环境）返回 None，调用方据此跳过切换。
+    """
+    try:
+        host = _host_of(url)
+        direct = _is_direct_host(host) and not (_CFG and _CFG.get("llm_direct") is False)
+        if direct:
+            # 主通道直连 → 备用走代理
+            return _opener()
+        # 主通道代理 → 备用走直连
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    except Exception:
+        return None
 
 
 def _windows_system_proxy():
@@ -2795,6 +2818,11 @@ def call_llm(cfg, text_block, system_prompt=None, tries=3, budget=None):
     temp_retried = False   # v1.30.48：温度被拒时去掉再试一次（确定性参数错误，无需等）
     last = None
     op = _opener_for(url)   # 国内 LLM 直连、其余走代理，避免被 Clash 节点 502
+    # v1.30.69 网络层通道兜底：主通道（代理/直连）遇到 SSL EOF、connection reset、
+    # timeout 这类传输错误时，惰性切到备用通道再试一次。业务错误（HTTP 4xx）和
+    # 空正文不切通道——那两类换通道也没用。只切一次，避免两条通道来回抖动。
+    alt_op = None
+    switched = False
     i = 0
     while i < tries:
         # 每次尝试的超时取 min(单次超时, 剩余总预算)：预算不够就别再开新的一轮，
@@ -2853,6 +2881,17 @@ def call_llm(cfg, text_block, system_prompt=None, tries=3, budget=None):
                 continue
             if 400 <= e.code < 500 and e.code != 429 and not _upstream_glitch:
                 raise RuntimeError(last)
+        except urllib.error.URLError as e:
+            # 传输层错误（SSL EOF / connection reset / timeout / 远端断开）：
+            # 这类是通道抖动，不是参数问题，切换通道有实际意义。
+            # HTTPError 是 URLError 子类，但已在上面单独分支处理，不会走到这里。
+            last = "%s 调用失败：%s" % (model, e)
+            if not switched:
+                alt_op = _alt_opener_for(url, op)
+                if alt_op is not None:
+                    switched = True
+                    op = alt_op
+                    log("  ↳ %s 网络层抖动，切换备用通道重试" % model)
         except Exception as e:
             last = "%s 调用失败：%s" % (model, e)
         i += 1

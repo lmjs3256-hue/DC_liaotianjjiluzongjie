@@ -261,6 +261,48 @@ def alive():
     except Exception:
         return False
 
+
+# v1.30.72：CDP 通道健康自愈——定期清理重复 dtt 标签。
+# 根因：Edge 每次重启会恢复会话旧标签 + start_edge 又 open 一次站点，dtt 页会
+# 累积（实测到 5 个，含 2 个「消息集合监控」长连接页）。Playwright connectOverCDP
+# 会 attach 全部标签，长连接页叠加时 attach 卡死到超时（30s），社区日报/实时推送
+# 取数全挂；而 alive() 只 ping /json/version（进程活着即 200），误判健康不处理。
+# 从源头把 dtt 标签清理到只剩 1 个，attach 就不会卡。只动本守护专属 profile 的
+# dtt 标签（窗口是隐藏的、用户不会手动开标签），不碰用户其它浏览器。
+def cdp_page_tabs():
+    """列出 CDP 里 dtt 站点的 page 标签 [{id,title,url}]；异常返回 None。"""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:%d/json/list" % PORT, timeout=5) as r:
+            tabs = json.loads(r.read().decode("utf-8", "replace"))
+        return [t for t in tabs if isinstance(t, dict) and t.get("type") == "page"
+                and "dtt.bigcatking.cc" in str(t.get("url", ""))]
+    except Exception:
+        return None
+
+
+def prune_dtt_tabs(log=None, keep=1):
+    """关闭多余的 dtt page 标签，只保留 keep 个；返回关闭数。HTTP 层操作，
+    即使 Playwright attach 已卡死也能执行（/json/close 不依赖 attach）。"""
+    tabs = cdp_page_tabs()
+    if tabs is None or len(tabs) <= keep:
+        return 0
+    closed = 0
+    for t in tabs[keep:]:
+        tid = t.get("id")
+        if not tid:
+            continue
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:%d/json/close/%s" % (PORT, tid),
+                                        timeout=5) as r:
+                r.read()
+            closed += 1
+        except Exception:
+            pass
+    if closed and log:
+        log("清理重复 dtt 标签 %d 个（保留 %d，防 CDP attach 卡死）" % (closed, keep))
+    return closed
+
+
 def start_edge(log):
     args = [EDGE, "--remote-debugging-port=%d" % PORT, "--remote-allow-origins=*",
             "--no-first-run", "--no-default-browser-check",
@@ -307,7 +349,12 @@ def main():
     last_start = 0
     while True:
         if alive():
-            # 幂等：Edge 偶尔会因更新/新标签把窗口重新显示，巡检时再藏一次。
+            # v1.30.72：每次巡检顺手清理重复 dtt 标签（防 attach 卡死），再幂等藏窗。
+            try:
+                prune_dtt_tabs(log)
+            except Exception as e:
+                if log:
+                    log("标签巡检异常（不影响主循环）：%s" % e)
             hide_dtt_window(log)
             time.sleep(10)
             continue

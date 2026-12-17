@@ -31,6 +31,7 @@ import json
 import os
 import subprocess
 import time
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -265,9 +266,49 @@ def _run_cdp(cmd, *args, timeout=240, cfg=None, extra_env=None):
                 pass
 
 
+def prune_cdp_tabs(cfg=None, log=print, keep=1):
+    """v1.30.72：关闭多余 dtt 标签，只留 keep 个，防 Playwright attach 卡死。
+
+    Edge 重启会恢复会话旧标签，dtt 页会累积（实测 5 个含长连接页 → connectOverCDP
+    30s 超时）。/json/close 是 HTTP 层操作，不依赖 attach，卡死时仍可执行。
+    只动 CDP 端口上 dtt 站点的标签，不碰用户其它浏览器。异常静默，返回关闭数。
+    """
+    port = _cdp_port(cfg)
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:%d/json/list" % port, timeout=5) as r:
+            tabs = json.loads(r.read().decode("utf-8", "replace"))
+        dtt = [t for t in tabs if isinstance(t, dict) and t.get("type") == "page"
+               and "dtt.bigcatking.cc" in str(t.get("url", ""))]
+        closed = 0
+        for t in dtt[keep:]:
+            tid = t.get("id")
+            if not tid:
+                continue
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:%d/json/close/%s" % (port, tid),
+                                            timeout=5) as r:
+                    r.read()
+                closed += 1
+            except Exception:
+                pass
+        if closed and log:
+            log("已清理重复 dtt 标签 %d 个（防 attach 卡死）" % closed)
+        return closed
+    except Exception:
+        return 0
+
+
 def cdp_fetch_events(start, end, cfg=None, log=print):
     """用真人 Edge 取指定时间戳范围（秒）的 events/keywords/platforms。"""
     res = _run_cdp("fetch", start, end, timeout=240, cfg=cfg)
+    # v1.30.72：CDP 通道卡死（connectOverCDP 超时）时，多为重复标签/长连接页所致。
+    # 清标签后重试一次，当场自愈，不必等守护下一轮巡检。
+    if isinstance(res, dict) and res.get("error") and not res.get("ok"):
+        err = str(res.get("error"))
+        if "超时" in err or "Timeout" in err or "timeout" in err or "无输出" in err:
+            if prune_cdp_tabs(cfg=cfg, log=log):
+                log("CDP 通道疑似卡死，已清理重复标签，重试取数…")
+                res = _run_cdp("fetch", start, end, timeout=240, cfg=cfg)
     if res.get("authExpired"):
         raise RuntimeError("dtt 登录已失效，请在真人 Edge 重新登录 dtt")
     if not res.get("ok"):

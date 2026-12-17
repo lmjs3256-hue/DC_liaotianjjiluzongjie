@@ -40,8 +40,13 @@ check("auto_login 会清理过期 token",
 # --- 2) 自动续期成功后立刻落盘 ---
 orig_run_cli = CF._run_cli
 orig_save = CF.save_session
+orig_cdp_login = CF.cdp_login
 saved_calls = []
 try:
+    # v1.30.25 起 auto_login 先试真人 Edge CDP；老测试只 mock 了 _run_cli。
+    # 若此刻真人 Edge CDP 恰好通畅，会走真实 CDP 分支导致 save_session 不被调用 →
+    # 测试 flaky。这里显式让 CDP 登录失败，稳定走被测的 _run_cli 回退分支。
+    CF.cdp_login = lambda *a, **kw: {"ok": False, "reason": "test: CDP disabled"}
     CF._run_cli = lambda *a, **kw: {"ok": True, "renewed": True, "email": "user@example.com"}
     CF.save_session = lambda cfg=None, log=print: (saved_calls.append(cfg), {"ok": True})[1]
     res = CF.auto_login({"dtt_email": "user@example.com", "dtt_password": "dummy"},
@@ -49,6 +54,7 @@ try:
 finally:
     CF._run_cli = orig_run_cli
     CF.save_session = orig_save
+    CF.cdp_login = orig_cdp_login
 check("auto_login 返回成功", res.get("ok") is True, res)
 check("auto_login 成功后保存会话", len(saved_calls) == 1, saved_calls)
 

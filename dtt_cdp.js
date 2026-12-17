@@ -23,11 +23,14 @@ try {
 
 const CDP = process.env.DTT_CDP_ENDPOINT || 'http://127.0.0.1:' + (process.env.DTT_CDP_PORT || '9444');
 const ORIGIN = 'https://dtt.bigcatking.cc';
+// v1.30.72：CDP 通道偶发假死（重复标签/长连接页叠加），默认 30s 超时太久，
+// 守护 probe 45s、取数 240s 都被拖垮。显式压到 12s，快速失败以便上层清理标签重试。
+const CDP_CONNECT_TIMEOUT = parseInt(process.env.DTT_CDP_CONNECT_TIMEOUT || '12000', 10);
 
 function out(obj) { process.stdout.write(JSON.stringify(obj)); }
 
 async function connectPage() {
-  const browser = await chromium.connectOverCDP(CDP);
+  const browser = await chromium.connectOverCDP(CDP, { timeout: CDP_CONNECT_TIMEOUT });
   const ctx = browser.contexts()[0];
   if (!ctx) throw new Error('CDP 无浏览器上下文');
   // CDP 连接的 context 不支持 newPage(Target.createTarget)，必须复用现有页面。
@@ -366,7 +369,7 @@ async function groupMessages(argsJson) {
 async function realtime(cursorJson) {
   let cursor = null;
   try { cursor = cursorJson ? JSON.parse(cursorJson) : null; } catch (_) {}
-  const browser = await chromium.connectOverCDP(CDP);
+  const browser = await chromium.connectOverCDP(CDP, { timeout: CDP_CONNECT_TIMEOUT });
   try {
     const ctx = browser.contexts()[0];
     if (!ctx) return out({ ok: false, not_dtt: true, error: 'CDP 无浏览器上下文' });
@@ -549,7 +552,7 @@ async function tweetReplies(tweetId) {
     targetId = nt.id || null;
     if (!targetId) return out({ ok: false, error: '创建临时标签失败' });
 
-    const browser = await chromium.connectOverCDP(CDP);
+    const browser = await chromium.connectOverCDP(CDP, { timeout: CDP_CONNECT_TIMEOUT });
     let page = null;
     // 新建标签要一点时间才出现在 attach 的 context 里，轮询等待（最多 ~6s）
     for (let attempt = 0; attempt < 12 && !page; attempt++) {

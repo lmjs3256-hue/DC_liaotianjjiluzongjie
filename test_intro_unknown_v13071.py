@@ -33,7 +33,7 @@ SN43_RAW = (
 )
 REAL_INTRO = "为创作者撮合品牌营销任务，按效果结算并回购平台代币"
 
-ck(P.__version__ == "1.30.71", "流水线版本 v1.30.71")
+ck(P.__version__ in ("1.30.71", "1.30.72"), "流水线版本 v1.30.71+")
 ck(SR._INTRO_UNKNOWN == "未知", "未知占位符统一")
 ck(not SR._intro_is_concrete(SN43_RAW), "SN43 自我陈述判为无效介绍")
 ck(SR._intro_is_concrete(REAL_INTRO), "具体业务介绍仍可通过")

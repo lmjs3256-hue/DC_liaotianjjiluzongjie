@@ -8,11 +8,15 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.71** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.72** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
 
 ---
+
+## v1.30.72 — 2026-12-17
+
+- **CDP 通道卡死自愈（社区日报失败根因）**：2026-12-17 10:53/11:02 社区日报连续两次失败，报「浏览器 CLI 无输出（page.evaluate: Unexpected token '<', "<!DOCTYPE"…）」。定位：CDP 真人 Edge 的 dtt 标签累积到 5 个（含 2 个「消息集合监控」长连接页），Playwright `connectOverCDP` attach 全部标签时卡死到 30s 超时；守护 `alive()` 只 ping HTTP `/json/version`（进程活着即 200）误判健康、不清理不重启；取数超时后回退自动化浏览器又被 Cloudflare 判 webdriver 返回 HTML → 报误导性的 `SyntaxError`。三层修复：① 守护 `dtt_cdp_guard.prune_dtt_tabs()` 每次巡检把重复 dtt 标签清到只剩 1 个（HTTP `/json/close`，不依赖 attach）；② 取数 `community_fetch.prune_cdp_tabs()` + `cdp_fetch_events()` 通道超时后清标签重试一次，当场自愈不等守护；③ `dtt_cdp.js` 三处 `connectOverCDP` 加显式 12s 超时（`DTT_CDP_CONNECT_TIMEOUT`），快速失败。另修 `test_dtt_session_renew_v13024.py` 的 flaky（v1.30.25 引入 CDP 登录后未 mock，真人 Edge CDP 通畅时会跳过被测的回退分支）。回归 `test_cdp_tab_prune_v13072.py`（17/17），全量 75 测试文件绿。已用修复后代码重出并推送 2026-12-16 社区日报（2229 条消息、18 子网落档，飞书+TG OK）；规则文档升 v1.76。
 
 ## v1.30.71 — 2026-12-15
 

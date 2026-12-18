@@ -21,6 +21,10 @@ v1.0.4：新增「临近成功播报」——进度 >= 99.5% 后每 5 分钟推�
 直到 owner 真正易主；成功后随成功通报一并停止（进程 break + 任务自停用）。
 为此把进度查询从「过线提醒推过即永久停查」改为「只要未成功就按 60s 降频持续查」，
 用 last_progress_push 时间戳做 5 分钟节流。文案用 f-string 规避 % 转义坑。
+v1.0.5：播报文案新增「预计易主时间」参考值——复用 challenge_intel._estimate 的
+指数成熟外推（c(t)=m−(m−c₀)e^(−t/τ)，τ≈43.3 天），mass 取 conviction 行的
+amount_locked 之和（get_progress 同一批数据顺手算，不新增 API 调用）。仅为外推
+参考、不代表必然易主；锁仓总量不足门槛或衰减锁为主时如实说明、不硬编天数。
 
 判定口径（事实优先，不臆测）
 ----------------------------
@@ -32,6 +36,8 @@ v1.0.4：新增「临近成功播报」——进度 >= 99.5% 后每 5 分钟推�
     推一次「已过线、待下个 epoch 生效」提醒（一次性，防骚扰）。
   * 临近成功播报：进度 >= 99.5% 后每 5 分钟推一次进度（可重复），直到成功。
     仍以 owner 变更为准——99.5% 不是成功，只是「快到了」的进度提示。
+    播报附「预计易主时间」：按指数成熟外推的参考值（mass 不足门槛/衰减锁为主则
+    如实标注无法估算），明确标注估算、不代表必然易主。
   * 429 / 网络失败：跳过本轮、写日志，绝不误判为「未成功」或「无挑战」。
   * 去重：状态文件记录 pushed.over_line / pushed.success（各只推一次）；
     last_progress_push 时间戳控制临近播报 5 分钟一次。
@@ -69,7 +75,8 @@ CHECK_INTERVAL_SEC = 10           # 守护模式检查间隔 10 秒（v1.0.1，�
 PROGRESS_CHECK_SEC = 60           # 进度查询降频：每 60 秒最多一次（省 API，防 429）
 NEAR_SUCCESS_RATIO = 0.995        # 临近成功播报门槛：进度 >= 99.5%（v1.0.4）
 NEAR_SUCCESS_PUSH_SEC = 300       # 临近成功播报间隔：每 5 分钟一次（v1.0.4）
-VERSION = "1.0.4"
+VERSION = "1.0.5"
+_LAST_MASS = None                 # 最近一次取到的挑战方锁仓总量（mass），供 ETA 估算（v1.0.5）
 
 
 def log(msg):
@@ -195,7 +202,12 @@ def get_metrics(cfg):
 
 
 def get_progress(cfg):
-    """返回 (conv, threshold, ratio)，取数失败返回 (None, None, None)。"""
+    """返回 (conv, threshold, ratio)，取数失败返回 (None, None, None)。
+
+    v1.0.5：同批 conviction 行顺手累加挑战方 amount_locked 到模块级 _LAST_MASS，
+    供 ETA 估算用——不新增 API 调用（避免加剧 429），返回值签名保持不变。
+    """
+    global _LAST_MASS
     locks = _fast_rows(cfg, "/v1/subnets/conviction",
                        {"order_by": "conviction", "order_dir": "desc"})
     # conviction 取数失败（429）返回 None：保留上次真实进度，
@@ -213,6 +225,7 @@ def get_progress(cfg):
         protocol = C._alpha(pool.get("subnet_protocol_alpha"))
         threshold = max(0.0, alpha_out - protocol) * C._GATE
         conv = 0.0
+        mass = 0.0
         for r in locks:
             if int(r.get("netuid") or 0) != NETUID:
                 continue
@@ -220,6 +233,8 @@ def get_progress(cfg):
                 continue
             if (r.get("hotkey") or "").strip() == CHALLENGER_HOTKEY:
                 conv += C._alpha(r.get("conviction"))
+                mass += C._alpha(r.get("amount_locked"))
+        _LAST_MASS = mass   # ETA 用；取数成功才更新，429/异常时保留上次值
         return conv, threshold, (conv / threshold if threshold else 0.0)
     except Exception as e:
         log("进度计算失败（不影响成功判定）：%s" % e)
@@ -297,6 +312,41 @@ def push_over_line(cfg, st, conv, threshold, ratio):
     log("过线提醒已推送 TG + 飞书")
 
 
+def estimate_eta(conv, threshold, mass):
+    """预计易主天数（v1.0.5），返回 (days_or_None, note)。
+
+    复用 challenge_intel._estimate 的官方指数成熟外推（规则正本第③条）：
+      c(t) = m − (m − c₀)·e^(−t/τ)，τ≈43.3 天
+    约束：SN74 注册 2025-03-08，早已满 1 年（age_ok=True，无年龄门槛）；
+    挑战方为永续锁（perp_conv=conv）；锁仓总量 mass<=门槛或衰减锁为主时
+    返回 None + 原因，绝不硬编天数。仅外推参考、不代表必然易主。
+    """
+    if not isinstance(conv, (int, float)) or not isinstance(threshold, (int, float)):
+        return None, "进度数据不足，无法估算"
+    if not isinstance(mass, (int, float)) or mass <= 0:
+        return None, "未取到锁仓总量，无法估算"
+    try:
+        top = {"conv": conv, "mass": mass, "perp_conv": conv}
+        return C._estimate(top, threshold, age_ok=True)
+    except Exception as e:
+        log("ETA 估算失败：%s" % e)
+        return None, "按当前锁仓无法估算"
+
+
+def _eta_text(conv, threshold, mass):
+    """把 ETA 渲染成播报文案一行（v1.0.5，f-string 防 % 转义坑）。"""
+    days, note = estimate_eta(conv, threshold, mass)
+    if days is None:
+        return f"预计易主时间：暂无法估算（{note}）"
+    if days < 1 / 24:
+        hint = f"约 {days * 24:.0f} 小时"
+    elif days < 1:
+        hint = f"约 {days * 24:.1f} 小时"
+    else:
+        hint = f"约 {days:.1f} 天"
+    return f"预计易主时间：{hint}（按指数成熟外推，仅供参考，不代表必然易主）"
+
+
 def push_near_success(cfg, st, conv, threshold, ratio):
     """临近成功播报（v1.0.4）：进度 >= 99.5% 后每 5 分钟推一次，直到 owner 易主。
 
@@ -319,6 +369,7 @@ def push_near_success(cfg, st, conv, threshold, ratio):
         + f"当前 conviction：{conv_txt}\n"
         f"易主门槛（18% eligible）：{thr_txt}\n"
         f"进度：{pct_txt}\n"
+        + _eta_text(conv, threshold, _LAST_MASS) + "\n"
         f"播报时间：{now}（北京时间）\n\n"
         "大白话：挑战方锁进去的 α 已经非常接近（或越过）门槛了，但链上 owner 目前还是旧地址，"
         "按机制要等 conviction 真正越过门槛、再过一个 epoch 才正式易主。"

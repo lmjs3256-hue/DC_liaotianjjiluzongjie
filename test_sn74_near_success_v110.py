@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
-"""SN74 临近成功播报回归（脚本 v1.0.4）
+"""SN74 临近成功播报回归（脚本 v1.0.5）
 
 验证：进度 <99.5% 不推；>=99.5% 推一次；5 分钟内不重复；满 5 分钟再推；
-owner 易主后停；429 取数失败保留进度不误推；过线后仍持续播报。
+owner 易主后停；429 取数失败保留进度不误推；过线后仍持续播报；
+v1.0.5 新增：播报含预计易主时间（ETA）、mass 不足/缺失时如实标注不硬编。
 
 关键：所有 STATE/LOG 走临时目录，mock 底层取数与 push，绝不污染真实
 exports/_sn74_owner_watch_state.json（规则 v1.77/v1.78 教训）。
@@ -56,12 +57,15 @@ class NearSuccessTest(unittest.TestCase):
         self._orig_metrics, self._orig_progress = W.get_metrics, W.get_progress
         W.get_metrics = lambda cfg: {"owner_hotkey": self.owner, "block_number": 9751110}
         W.get_progress = lambda cfg: (self.conv, self.threshold, self.ratio)
+        self._orig_mass = W._LAST_MASS
+        W._LAST_MASS = 800000.0  # v1.0.5：ETA 用的锁仓总量
 
     def tearDown(self):
         W.STATE_PATH, W.LOG_PATH = self._orig_state, self._orig_log
         W.P.push_feishu, W.P.push_telegram = self._orig_push_fg, self._orig_push_tg
         W.disable_watch_task = self._orig_disable
         W.get_metrics, W.get_progress = self._orig_metrics, self._orig_progress
+        W._LAST_MASS = self._orig_mass
 
     def fresh(self):
         st = W.load_state()
@@ -160,6 +164,43 @@ class NearSuccessTest(unittest.TestCase):
         near = [x for x in self.pushed_fg if "挑战进度" in x[0]]
         self.assertEqual(len(near), 1)
         self.assertIn("越过 100%", near[0][1])
+
+    def test_broadcast_contains_eta(self):
+        # v1.0.5：播报正文须含预计易主时间（mass=800000 充足 → 算出天数）
+        self.ratio = 0.995
+        st = self.fresh()
+        W.check_once(self.cfg, st, nopush=False)
+        self.assertEqual(len(self.pushed_fg), 1)
+        body = self.pushed_fg[0][1]
+        self.assertIn("预计易主时间", body)
+        self.assertIn("仅供参考", body)
+        self.assertRegex(body, r"预计易主时间：约 [\d.]+ [天小时]")
+
+    def test_eta_mass_insufficient_no_hardcode(self):
+        # mass <= 门槛：如实写「无法估算 + 追加锁仓」，不许硬编天数
+        W._LAST_MASS = 600000.0  # < threshold 672141
+        days, note = W.estimate_eta(660000.0, 672141.0, 600000.0)
+        self.assertIsNone(days)
+        self.assertIn("追加锁仓", note)
+        txt = W._eta_text(660000.0, 672141.0, 600000.0)
+        self.assertIn("无法估算", txt)
+        self.assertNotIn("约 ", txt)
+
+    def test_eta_missing_mass_no_hardcode(self):
+        # 429 未取到 mass：如实标注，不臆测天数
+        txt = W._eta_text(660000.0, 672141.0, None)
+        self.assertIn("无法估算", txt)
+        self.assertNotIn("约 ", txt)
+
+    def test_eta_no_percent_format_error(self):
+        # ETA 文案含「约 X 天」+ 正文多个 %，f-string 不得抛 ValueError
+        self.ratio = 0.996
+        st = self.fresh()
+        try:
+            W.check_once(self.cfg, st, nopush=False)
+        except ValueError as e:
+            self.fail("ETA 播报文案 % 转义错误：%s" % e)
+        self.assertIn("预计易主时间", self.pushed_fg[0][1])
 
 
 if __name__ == "__main__":

@@ -9,8 +9,12 @@
 
 用法
 ----
-  python sn74_owner_watch.py --once [--nopush]   # 单次检查（供计划任务每 5 分钟触发）
-  python sn74_owner_watch.py                      # 常驻循环（守护模式，默认）
+  python sn74_owner_watch.py                      # 常驻循环（守护模式，默认，每 10 秒查 owner）
+  python sn74_owner_watch.py --once [--nopush]   # 单次检查（测试用）
+
+v1.0.1：轮询间隔从 5 分钟缩短到 10 秒（用户要求更及时）。为避免 10 秒粒度下
+taostats 429 限流，把 owner 成功判定（轻量、每轮必查）与进度查询（重、降频到
+每 60 秒且过线后停查）解耦；心跳日志每分钟一条，避免刷屏。
 
 判定口径（事实优先，不臆测）
 ----------------------------
@@ -49,8 +53,9 @@ CFG_PATH = os.path.join(HERE, "config.json")
 STATE_PATH = os.path.join(HERE, "exports", "_sn74_owner_watch_state.json")
 LOG_PATH = os.path.join(HERE, "sn74_owner_watch.log")
 TZ8 = datetime.timezone(datetime.timedelta(hours=8))
-CHECK_INTERVAL_SEC = 300          # 守护模式检查间隔 5 分钟
-VERSION = "1.0.0"
+CHECK_INTERVAL_SEC = 10           # 守护模式检查间隔 10 秒（v1.0.1，原 300 秒）
+PROGRESS_CHECK_SEC = 60           # 进度查询降频：每 60 秒最多一次（省 API，防 429）
+VERSION = "1.0.1"
 
 
 def log(msg):
@@ -87,6 +92,8 @@ def load_state():
         "last_ratio": None,
         "last_block": None,
         "stage": "watching",
+        "last_progress_check": None,
+        "last_heartbeat": None,
         "pushed": {"over_line": False, "success": False},
     }
 
@@ -209,19 +216,31 @@ def push_over_line(cfg, st, conv, threshold, ratio):
     log("过线提醒已推送 TG + 飞书")
 
 
+def _secs_since(iso_ts):
+    """返回距 iso_ts 的秒数；无时间戳或解析失败返回 None。"""
+    if not iso_ts:
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(iso_ts)
+        return (datetime.datetime.now(TZ8) - dt).total_seconds()
+    except Exception:
+        return None
+
+
 def check_once(cfg, st, nopush=False):
+    now = datetime.datetime.now(TZ8)
     m = get_metrics(cfg)
     if not m:
-        st["last_check"] = datetime.datetime.now(TZ8).isoformat()
+        st["last_check"] = now.isoformat()
         save_state(st)
         return "skip"
     owner_hk = (m.get("owner_hotkey") or "").strip()
     block = m.get("block_number")
-    st["last_check"] = datetime.datetime.now(TZ8).isoformat()
+    st["last_check"] = now.isoformat()
     st["last_owner_hotkey"] = owner_hk
     st["last_block"] = block
 
-    # ① 成功判定：owner_hotkey 变成挑战方 hotkey
+    # ① 成功判定：owner_hotkey 变成挑战方 hotkey（每轮必查，只读 metrics 一个轻量端点）
     if owner_hk == CHALLENGER_HOTKEY:
         if not st["pushed"].get("success"):
             log("检测到 SN74 owner_hotkey 已变为挑战方 hotkey，确认易主成功")
@@ -234,20 +253,35 @@ def check_once(cfg, st, nopush=False):
             log("易主成功此前已推送，跳过重复推送")
         return "success"
 
-    # ② 过线提醒：conviction >= 门槛但 owner 还没变
-    conv, threshold, ratio = get_progress(cfg)
-    if ratio is not None:
-        st["last_ratio"] = ratio
-        if ratio >= 1.0 and not st["pushed"].get("over_line"):
-            log("检测到 conviction 已过门槛（%.1f%%）但 owner 未变" % (ratio * 100))
-            if not nopush:
-                push_over_line(cfg, st, conv, threshold, ratio)
-            st["pushed"]["over_line"] = True
-            st["stage"] = "over_line"
+    # ② 过线提醒：降频查进度（conviction+pools 两个重端点）。
+    #    10 秒粒度下若每轮都查会撞 taostats 429；且过线提醒只需推一次，
+    #    已推过就彻底不查。未推过则每 PROGRESS_CHECK_SEC 秒最多查一次。
+    if not st["pushed"].get("over_line"):
+        due = True
+        since = _secs_since(st.get("last_progress_check"))
+        if since is not None and since < PROGRESS_CHECK_SEC:
+            due = False
+        if due:
+            st["last_progress_check"] = now.isoformat()
+            conv, threshold, ratio = get_progress(cfg)
+            if ratio is not None:
+                st["last_ratio"] = ratio
+                if ratio >= 1.0:
+                    log("检测到 conviction 已过门槛（%.1f%%）但 owner 未变" % (ratio * 100))
+                    if not nopush:
+                        push_over_line(cfg, st, conv, threshold, ratio)
+                    st["pushed"]["over_line"] = True
+                    st["stage"] = "over_line"
+
     save_state(st)
-    log("本轮：owner=%s，进度=%s，未易主" % (
-        C._addr_link(owner_hk),
-        ("%.1f%%" % (st["last_ratio"] * 100)) if isinstance(st.get("last_ratio"), (int, float)) else "未知"))
+    # 心跳日志降频：每 60 秒一条，避免 10 秒轮询刷屏（关键事件上面已单独 log）
+    hb_since = _secs_since(st.get("last_heartbeat"))
+    if hb_since is None or hb_since >= 60:
+        st["last_heartbeat"] = now.isoformat()
+        log("心跳：owner=%s，进度=%s，未易主" % (
+            C._addr_link(owner_hk),
+            ("%.1f%%" % (st["last_ratio"] * 100)) if isinstance(st.get("last_ratio"), (int, float)) else "未知"))
+        save_state(st)
     return "watching"
 
 

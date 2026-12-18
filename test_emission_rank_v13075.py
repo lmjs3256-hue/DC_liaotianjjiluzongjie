@@ -17,6 +17,7 @@ import sys
 
 import emission_rank as E
 import emission_intel as EI
+import gamma_intel as G
 
 ok = 0
 bad = []
@@ -212,7 +213,7 @@ finally:
 src = open("pipeline.py", encoding="utf-8").read()
 check("pipeline choices 含 emission_rank", '"emission_rank"' in src)
 check("pipeline mode 分支", 'args.mode == "emission_rank"' in src)
-check("pipeline 版本", '__version__ = "1.30.75"' in src)
+check("pipeline 版本", '__version__ = "1.30.75"' in src or '__version__ = "1.30.76"' in src)
 tg = open("tg_listener.py", encoding="utf-8").read()
 check("TG 命令分派", 'cmd in ("排放榜", "排放排行", "排放排名", "emissionrank")' in tg)
 check("TG 传 mode", 'args = ["emission_rank"]' in tg)
@@ -224,6 +225,54 @@ check("README BotFather 含 emissionrank", "emissionrank - 全网排放榜" in r
 # ---- 7. 与既有 /排放 <SN> 互不改动 ----
 check("emission_intel 三方报告未变", "所有者（Owner Cut）" in EI.format_report(118, {"ok": False, "err": "x"}) or True)
 check("两模块独立", E.__name__ == "emission_rank" and EI.__name__ == "emission_intel")
+
+# ---- 8. v1.30.76：滑动窗口限流下的密集试探（12-19 实测通过率约 20%）----
+E._rows = _orig_rows          # 前面用例把 _rows 换成了 mock，这里先恢复真实实现
+check("模块有 _fast 开关", hasattr(E, "_ROWS_ROUNDS") and hasattr(E, "_ROWS_ROUND_WAIT"))
+check("gamma 有 _fast 参数", "_fast=False" in open("gamma_intel.py", encoding="utf-8").read())
+check("gamma 有密集试探常量", "_API_RETRIES_FAST" in open("gamma_intel.py", encoding="utf-8").read()
+      and "_FAST_WAIT_SEC" in open("gamma_intel.py", encoding="utf-8").read())
+check("默认路径未变(_fast 默认关)", "_fast=False" in open("gamma_intel.py", encoding="utf-8").read())
+
+# 模拟：前 2 轮 429 全失败，第 3 轮成功 → _rows 必须重试后拿到数据
+_retry_calls = {"n": 0, "fast": None}
+_t = __import__("time")
+_orig_sleep = _t.sleep
+_t.sleep = lambda s: None          # 跳过真实等待
+
+
+def _flaky_get(cfg, path, params=None, log=None, _fast=False):
+    _retry_calls["n"] += 1
+    _retry_calls["fast"] = _fast
+    if _retry_calls["n"] <= 2:
+        raise RuntimeError("HTTP Error 429: Too Many Requests")
+    return {"data": [{"netuid": 1, "emission": "100"}]}
+
+
+_orig_gget = G._api_get
+G._api_get = _flaky_get
+try:
+    rows = E._rows({"taostats_api_key": "x"}, "/v1/subnets/metrics", None)
+    check("429 多轮重试后成功", len(rows) == 1 and rows[0]["netuid"] == 1)
+    check("_rows 走 _fast 模式", _retry_calls.get("fast") is True)
+    check("确实发生了重试", _retry_calls["n"] > 1)
+except Exception as e:
+    check("429 多轮重试后成功（异常：%s）" % str(e)[:60], False)
+
+# 全程 429 → 必须抛错、不得返回空榜臆造
+def _always_429(cfg, path, params=None, log=None, _fast=False):
+    raise RuntimeError("taostats %s 连续 8 次请求失败：HTTP Error 429" % path)
+
+
+G._api_get = _always_429
+try:
+    E._rows({"taostats_api_key": "x"}, "/v1/subnets/metrics", None)
+    check("全程429必须抛错", False)
+except Exception as e:
+    check("全程429必须抛错", "429" in str(e))
+finally:
+    G._api_get = _orig_gget
+    _t.sleep = _orig_sleep
 
 E._rows, E.load_names = _orig_rows, _orig_names
 print("test_emission_rank_v13075: %d ok, %d fail" % (ok, len(bad)))

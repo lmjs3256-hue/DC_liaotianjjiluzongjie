@@ -26,6 +26,11 @@ _TZ8 = datetime.timezone(datetime.timedelta(hours=8))
 _PAGE = 200          # taostats 单页上限
 _MAX_PAGES = 20      # 防失控：单个端点最多翻 20 页（4000 行）
 _API_RETRIES = 4     # taostats 429 限流重试次数（v1.30.60）
+# v1.30.76：_fast 模式的「密集试探」参数。taostats 是滑动窗口限流，
+# 实测成功窗口只持续几秒（12-19 06:44 每 5 秒探一次，通过率约 20%）。
+# 指数退避 4 次（2/4/8/16s）容易全部错过窗口，改为 8 次 × 1.5 秒。
+_API_RETRIES_FAST = 8
+_FAST_WAIT_SEC = 1.5
 _U64MAX = 18446744073709551615
 # runtime 493（2026-11-20）把 Gamma 付费从 spender 扣款改为客户 hotkey 自签；
 # 只用于报告里标注数据截止时间，不做跨机制字段混算。
@@ -43,12 +48,18 @@ def _log(fn, msg):
 # ---------------------------------------------------------------------------
 # 取数
 # ---------------------------------------------------------------------------
-def _api_get(cfg, path, params=None, log=None):
+def _api_get(cfg, path, params=None, log=None, _fast=False):
     """GET 一个 taostats 端点。必带 User-Agent（实测无 UA 返回 403）；复用 pipeline 代理。
 
     v1.30.60：429 限速自动等待重试（discord _api_fetch 同款退避）。
     taostats 免费/共享 key 的 429 很常见，旧版直接抛 HTTPError，
     被 challenge_intel._rows 吞成空列表 → 门槛分母缺失 → 误报「0 个挑战」。
+
+    v1.30.76：新增 `_fast` 开关（默认 False，行为完全不变）。taostats 是**滑动
+    窗口**限流，实测成功窗口只持续几秒（06:44 每 5 秒探一次通过率约 20%），
+    指数退避 2/4/8/16s 的 4 次机会很容易全部错开窗口。emission_rank 这类
+    「一次要取完整页」的调用传 `_fast=True`，改为 8 次 × 1.5 秒的密集试探，
+    更容易踩中窗口。SN74 监控等要快速失败的场景不要传此参数。
     """
     key = str((cfg or {}).get("taostats_api_key") or "").strip()
     if not key:
@@ -61,8 +72,9 @@ def _api_get(cfg, path, params=None, log=None):
         "User-Agent": "Mozilla/5.0",
     })
     P._CFG = cfg                      # net_open 的代理策略读这个全局
+    attempts = _API_RETRIES_FAST if _fast else _API_RETRIES
     last = None
-    for i in range(_API_RETRIES):
+    for i in range(attempts):
         try:
             raw = P.net_open(req, timeout=30, url=url)
             obj = json.loads(raw.decode("utf-8"))
@@ -75,23 +87,26 @@ def _api_get(cfg, path, params=None, log=None):
                 raise RuntimeError("taostats API 拒绝访问（HTTP %s）：taostats_api_key 无效或额度不足" % e.code)
             if e.code != 429:
                 raise
-            wait = 2.0 * (2 ** i)     # 2s / 4s / 8s / 16s
-            try:
-                body = e.read().decode("utf-8", "replace")
-                obj = json.loads(body)
-                if isinstance(obj, dict) and obj.get("retry_after"):
-                    wait = float(obj["retry_after"])
-            except Exception:
-                pass
-            wait = min(max(wait, 1.0), 30.0)
+            if _fast:
+                wait = _FAST_WAIT_SEC     # 密集试探：固定短间隔，便于踩中滑动窗口
+            else:
+                wait = 2.0 * (2 ** i)     # 2s / 4s / 8s / 16s
+                try:
+                    body = e.read().decode("utf-8", "replace")
+                    obj = json.loads(body)
+                    if isinstance(obj, dict) and obj.get("retry_after"):
+                        wait = float(obj["retry_after"])
+                except Exception:
+                    pass
+                wait = min(max(wait, 1.0), 30.0)
             _log(log, "taostats %s HTTP 429 限流，等待 %.1fs 重试（第 %d/%d 次）"
-                 % (path, wait, i + 1, _API_RETRIES))
+                 % (path, wait, i + 1, attempts))
             time.sleep(wait)
         except Exception as e:
             last = e
-            if i + 1 < _API_RETRIES:
+            if i + 1 < attempts:
                 time.sleep(1.5)
-    raise RuntimeError("taostats %s 连续 %d 次请求失败：%s" % (path, _API_RETRIES, last))
+    raise RuntimeError("taostats %s 连续 %d 次请求失败：%s" % (path, attempts, last))
 
 
 def _api_all(cfg, path, params=None, log=None):

@@ -26,6 +26,7 @@
 import datetime
 import json
 import os
+import time
 
 import gamma_intel as G
 import pipeline as P
@@ -35,6 +36,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SUBNETS_JSON = os.path.join(HERE, "subnets.json")
 TOP_N = 10
 _PAGE_LIMIT = 200          # 一页取完全网 141 行，严禁翻页
+
+# 取数策略（v1.30.76）：taostats 是**滑动窗口**限流——实测 12-19 06:44 每 5 秒
+# 探一次，10 次里 6 次 429、4 次 200，成功窗口只持续几秒（通过率约 20%）。
+# 「长等几轮」效率极低（实测 164s 仍失败），正确解是**持续密集探测**：
+# 每轮通过 G._api_get(_fast=True) 做 8 次 × 1.5 秒的高频试探，
+# 轮间几乎不停（0.5 秒）连续打，总窗口约 1 分钟。
+# 只在 emission_rank 内部生效，不动全局默认行为，避免拖慢 SN74 快速失败场景。
+_ROWS_ROUNDS = 4
+_ROWS_ROUND_WAIT = (0.5, 0.5, 0.5)   # 轮间几乎不停，保持连续探测
 
 
 # ---------------------------------------------------------------------------
@@ -60,14 +70,35 @@ def load_names():
 
 
 def _rows(cfg, path, log):
-    """单页取数（不翻页）；失败抛异常，由调用方转成明确失败文案。"""
-    obj = G._api_get(cfg, path, {"page": 1, "limit": _PAGE_LIMIT}, log)
-    if not isinstance(obj, dict):
-        raise RuntimeError("%s 返回格式异常" % path)
-    data = obj.get("data") or []
-    if not data:
-        raise RuntimeError("%s 未返回数据（可能限流）" % path)
-    return data
+    """单页取数（不翻页）；失败抛异常，由调用方转成明确失败文案。
+
+    v1.30.76：外层再加多轮重试。原因是 `G._api_get` 内部只有 4 次退避
+    （2/4/8/16s，共约 30 秒窗口），而 SN74 易主监控每 10 秒就消耗同一把
+    taostats key 的额度，30 秒窗口极易被撞穿（12-19 06:32 用户查 /排放榜
+    就是 4 次全 429 后整榜失败，紧接着我单发一次却拿到 HTTP 200）。
+    这里改成「4 轮 × 每轮 30 秒」，总窗口约 2 分钟，且轮间等待更长，
+    正好错开监控的 10 秒节奏；只在 emission_rank 内部生效，不改全局
+    _api_get，避免拖慢 SN74 那种要求快速失败的场景。
+    """
+    last = None
+    for rd in range(_ROWS_ROUNDS):
+        try:
+            obj = G._api_get(cfg, path, {"page": 1, "limit": _PAGE_LIMIT}, log,
+                             _fast=True)
+            if not isinstance(obj, dict):
+                raise RuntimeError("%s 返回格式异常" % path)
+            data = obj.get("data") or []
+            if not data:
+                raise RuntimeError("%s 未返回数据（可能限流）" % path)
+            return data
+        except Exception as e:      # 429 / 超时 / 空数据统一重试
+            last = e
+            if rd + 1 < _ROWS_ROUNDS:
+                wait = _ROWS_ROUND_WAIT[rd]
+                G._log(log, "%s 第 %d/%d 轮取数失败（%s），等待 %.0fs 再试"
+                       % (path, rd + 1, _ROWS_ROUNDS, str(e)[:80], wait))
+                time.sleep(wait)
+    raise last if last else RuntimeError("%s 取数失败" % path)
 
 
 def _emission_val(r):

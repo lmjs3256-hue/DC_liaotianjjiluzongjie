@@ -24,7 +24,7 @@ def ck(cond, name):
     (PASS if cond else FAIL).append(name)
 
 
-ck(P.__version__ in ("1.30.70", "1.30.71", "1.30.72", "1.30.73", "1.30.74", "1.30.75"), "流水线版本 v1.30.70+")
+ck(P.__version__ in ("1.30.70", "1.30.71", "1.30.72", "1.30.73", "1.30.74", "1.30.75", "1.30.76"), "流水线版本 v1.30.70+")
 prompt = C.COMMUNITY_SYSTEM_PROMPT
 ck("相对时间必须换算成绝对日期" in prompt, "提示词含相对时间硬性规则")
 ck("v1.30.70 硬性" in prompt, "提示词版本标记")

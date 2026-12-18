@@ -20,6 +20,8 @@
 
 - **v1.30.74 补充（脚本 v1.0.2，同日）**：上线后从日志又抓到两处缺陷并修复——① 成功判定的 `get_metrics` 原走 `gamma_intel._api_all`，429 时内部 2/4/8/16s 长退避共卡 30s，把 10s 轮询的有效间隔拖到 48s；改为专用单次请求、429 立即跳过本轮（静默、不刷日志），实测耗时从 30s 降到 ~1.5s，owner 持久态保证下一轮必捕获（实测限流后第 3 次 ~20s 恢复取到 owner）。② conviction 端点 429 时 `_rows`（非 required）返回空列表，`get_progress` 把 conv 当 0 算出 `ratio=0.0` 覆盖真实 98.4% 进度、日志误报「进度 0.0%」（同规则⑩严禁的「429 误报 0 挑战」）；改为 locks 为空即返回 `(None,None,None)`、保留上次真实进度。两处均已 mock 验证并恢复被污染的 last_ratio，重启确认心跳显示 98.4%。
 
+- **v1.30.74 补充2（脚本 v1.0.3，同日）**：把上次只改了成功判定的快速失败推广到**全部端点**——抽出 `_fast_rows()`（翻页照旧，但任一页 429/失败立即返回 None、不走 2/4/8/16s 长退避），`get_metrics`/`get_progress` 统一用它。进度查询（conviction+pools）不再卡 30s，实测两端点限流期耗时从 30s+ 降到 ~1s，限流恢复后进度正确显示 98.4%（非 0）。重启后 v1.0.3 心跳正常、长退避日志 0 条、单进程运行。
+
 ## v1.30.73 — 2026-12-19
 
 - **SN74 治理权易主即时推送监控**：新增独立脚本 `sn74_owner_watch.py` + 计划任务 `SN74_Owner_Watch`，每 5 分钟查 taostats `metrics.owner_hotkey`（链上所有权当前值权威字段），一旦 SN74 从旧 owner `5Dnff…GH7L` 变成挑战方 hotkey `5Fxbn…BPuh` 即判定易主成功、推 TG+飞书并自我停用任务；conviction 过门槛但 owner 未变时推一次「已过线待 epoch 生效」提醒。成功判定只认链上 owner 字段变更、不把 99% 进度当成功；429/取数失败跳过本轮不误判；`exports/_sn74_owner_watch_state.json` 去重（成功/过线各只推一次）。安装脚本 `install_sn74_watch_task.ps1`（pythonw + svchost 干净环境，`-MultipleInstances IgnoreNew`）。端到端 mock 验证抓到并修复文案中 `18%` 未转义导致推送抛 `ValueError` 的缺陷。背景：SN74 注册 2025-03-08 已满 1 年，挑战方 8 个地址联合锁仓约 997.5K α、conviction ~660K α、门槛 ~667K α（进度 ~99%）。

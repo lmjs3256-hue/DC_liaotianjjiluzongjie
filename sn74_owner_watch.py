@@ -15,6 +15,8 @@
 v1.0.1：轮询间隔从 5 分钟缩短到 10 秒（用户要求更及时）。为避免 10 秒粒度下
 taostats 429 限流，把 owner 成功判定（轻量、每轮必查）与进度查询（重、降频到
 每 60 秒且过线后停查）解耦；心跳日志每分钟一条，避免刷屏。
+v1.0.3：所有端点统一走 _fast_rows 快速失败（429 立即跳、不走长退避），
+进度查询不再卡 30s；429 返回 None 保留上次真实进度，绝不误报「进度归零」。
 
 判定口径（事实优先，不臆测）
 ----------------------------
@@ -58,7 +60,7 @@ LOG_PATH = os.path.join(HERE, "sn74_owner_watch.log")
 TZ8 = datetime.timezone(datetime.timedelta(hours=8))
 CHECK_INTERVAL_SEC = 10           # 守护模式检查间隔 10 秒（v1.0.1，原 300 秒）
 PROGRESS_CHECK_SEC = 60           # 进度查询降频：每 60 秒最多一次（省 API，防 429）
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 
 
 def log(msg):
@@ -109,55 +111,80 @@ def save_state(st):
     os.replace(tmp, STATE_PATH)
 
 
-def get_metrics(cfg):
-    """返回 netuid=74 的 metrics 行，取数失败返回 None（不臆测）。
+def _fast_rows(cfg, path, params=None, max_pages=20):
+    """快速失败翻页取数：任一页 429/失败立即返回 None，不走 2/4/8/16s 长退避。
 
-    v1.0.2：成功判定单次请求、429 立即放弃本轮（不走 gamma_intel 的 2/4/8/16s
-    长退避）。10 秒轮询下长退避会把有效间隔拖到 30-48s，且限流时猛发 4 次反而
-    加剧 429；owner 变更是持久状态，跳过本轮后 10s 下一轮必能捕获，快速失败
-    才能真正守住 10s 节奏、又降低对 taostats 的压力。
+    v1.0.3：10 秒轮询下 gamma_intel._api_get 的长退避会把单轮拖到 30s+，
+    且限流时猛发 4 次反而加剧 429。owner/进度都是持久态指标，跳过本轮后
+    10s 下一轮必能补捕获，快速失败既守住节奏又降低对 taostats 的压力。
+    429 静默跳过不刷日志；401/403/其他错误/网络异常记一条日志。
+    返回 None 表示"本轮取数失败"（调用方据此跳过，绝不臆测为 0 或无数据）。
     """
     key = str((cfg or {}).get("taostats_api_key") or "").strip()
     if not key:
         log("未配置 taostats_api_key，本轮跳过")
         return None
-    qs = urllib.parse.urlencode({"netuid": NETUID, "page": 1, "limit": 200})
-    url = G.API_BASE + "/v1/subnets/metrics?" + qs
-    req = urllib.request.Request(url, headers={
-        "Authorization": key, "Accept": "application/json", "User-Agent": "Mozilla/5.0",
-    })
     P._CFG = cfg
-    try:
-        raw = P.net_open(req, timeout=20, url=url)
-        obj = json.loads(raw.decode("utf-8"))
-        for r in (obj.get("data") or []):
-            if int(r.get("netuid") or 0) == NETUID:
-                return r
-    except urllib.error.HTTPError as e:
-        if e.code in (401, 403):
-            log("metrics HTTP %s（key 无效/额度不足），本轮跳过" % e.code)
-        elif e.code == 429:
-            pass  # 429 静默跳过，不刷日志；10s 后下一轮自然重试
-        else:
-            log("metrics HTTP %s，本轮跳过" % e.code)
-    except Exception as e:
-        log("metrics 取数失败（本轮跳过，不判定）：%s" % e)
+    rows = []
+    page = 1
+    while page <= max_pages:
+        p = dict(params or {})
+        p["page"] = page
+        p["limit"] = 200
+        url = G.API_BASE + path + "?" + urllib.parse.urlencode(p)
+        req = urllib.request.Request(url, headers={
+            "Authorization": key, "Accept": "application/json", "User-Agent": "Mozilla/5.0",
+        })
+        try:
+            raw = P.net_open(req, timeout=20, url=url)
+            obj = json.loads(raw.decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code == 429:
+                return None  # 429 静默跳过，10s 后下一轮自然重试
+            log("%s HTTP %s，本轮跳过" % (path, e.code))
+            return None
+        except Exception as e:
+            log("%s 取数失败（本轮跳过）：%s" % (path, e))
+            return None
+        data = obj.get("data") or []
+        rows.extend(data)
+        pag = obj.get("pagination") or {}
+        nxt = pag.get("next_page")
+        if not nxt or not data:
+            break
+        try:
+            page = int(nxt)
+        except (TypeError, ValueError):
+            break
+    return rows
+
+
+def get_metrics(cfg):
+    """返回 netuid=74 的 metrics 行，取数失败返回 None（不臆测）。"""
+    rows = _fast_rows(cfg, "/v1/subnets/metrics", {"netuid": NETUID})
+    if not rows:
+        return None
+    for r in rows:
+        if int(r.get("netuid") or 0) == NETUID:
+            return r
     return None
 
 
 def get_progress(cfg):
     """返回 (conv, threshold, ratio)，取数失败返回 (None, None, None)。"""
+    locks = _fast_rows(cfg, "/v1/subnets/conviction",
+                       {"order_by": "conviction", "order_dir": "desc"})
+    # conviction 取数失败（429）返回 None：保留上次真实进度，
+    # 严禁把 conv 当成 0 算出 ratio=0.0 覆盖真实值、误报「进度归零」。
+    if locks is None or not locks:
+        return None, None, None
+    pools = _fast_rows(cfg, "/v1/subnets/pools")
+    if not pools:
+        return None, None, None
+    pool = next((r for r in pools if int(r.get("netuid") or 0) == NETUID), None)
+    if not pool:
+        return None, None, None
     try:
-        locks = C._rows(cfg, "/v1/subnets/conviction",
-                        {"order_by": "conviction", "order_dir": "desc"}, log)
-        # v1.0.2：conviction 取数失败（429 返回空列表）时必须返回 None，
-        # 不能把 conv 当成 0 算出 ratio=0.0 覆盖真实进度、误报「进度归零」。
-        if not locks:
-            return None, None, None
-        pools = C._rows(cfg, "/v1/subnets/pools", {}, log, required=True)
-        pool = next((r for r in pools if int(r.get("netuid") or 0) == NETUID), None)
-        if not pool:
-            return None, None, None
         alpha_out = C._alpha(pool.get("alpha_out"))
         protocol = C._alpha(pool.get("subnet_protocol_alpha"))
         threshold = max(0.0, alpha_out - protocol) * C._GATE
@@ -171,8 +198,8 @@ def get_progress(cfg):
                 conv += C._alpha(r.get("conviction"))
         return conv, threshold, (conv / threshold if threshold else 0.0)
     except Exception as e:
-        log("进度取数失败（不影响成功判定）：%s" % e)
-    return None, None, None
+        log("进度计算失败（不影响成功判定）：%s" % e)
+        return None, None, None
 
 
 def push_success(cfg, st, m):

@@ -35,6 +35,9 @@ import json
 import os
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -55,7 +58,7 @@ LOG_PATH = os.path.join(HERE, "sn74_owner_watch.log")
 TZ8 = datetime.timezone(datetime.timedelta(hours=8))
 CHECK_INTERVAL_SEC = 10           # 守护模式检查间隔 10 秒（v1.0.1，原 300 秒）
 PROGRESS_CHECK_SEC = 60           # 进度查询降频：每 60 秒最多一次（省 API，防 429）
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 
 
 def log(msg):
@@ -107,13 +110,36 @@ def save_state(st):
 
 
 def get_metrics(cfg):
-    """返回 netuid=74 的 metrics 行，取数失败返回 None（不臆测）。"""
+    """返回 netuid=74 的 metrics 行，取数失败返回 None（不臆测）。
+
+    v1.0.2：成功判定单次请求、429 立即放弃本轮（不走 gamma_intel 的 2/4/8/16s
+    长退避）。10 秒轮询下长退避会把有效间隔拖到 30-48s，且限流时猛发 4 次反而
+    加剧 429；owner 变更是持久状态，跳过本轮后 10s 下一轮必能捕获，快速失败
+    才能真正守住 10s 节奏、又降低对 taostats 的压力。
+    """
+    key = str((cfg or {}).get("taostats_api_key") or "").strip()
+    if not key:
+        log("未配置 taostats_api_key，本轮跳过")
+        return None
+    qs = urllib.parse.urlencode({"netuid": NETUID, "page": 1, "limit": 200})
+    url = G.API_BASE + "/v1/subnets/metrics?" + qs
+    req = urllib.request.Request(url, headers={
+        "Authorization": key, "Accept": "application/json", "User-Agent": "Mozilla/5.0",
+    })
+    P._CFG = cfg
     try:
-        rows, _ = G._api_all(cfg, "/v1/subnets/metrics", {"netuid": NETUID},
-                             log=log)
-        for r in (rows or []):
+        raw = P.net_open(req, timeout=20, url=url)
+        obj = json.loads(raw.decode("utf-8"))
+        for r in (obj.get("data") or []):
             if int(r.get("netuid") or 0) == NETUID:
                 return r
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            log("metrics HTTP %s（key 无效/额度不足），本轮跳过" % e.code)
+        elif e.code == 429:
+            pass  # 429 静默跳过，不刷日志；10s 后下一轮自然重试
+        else:
+            log("metrics HTTP %s，本轮跳过" % e.code)
     except Exception as e:
         log("metrics 取数失败（本轮跳过，不判定）：%s" % e)
     return None
@@ -124,6 +150,10 @@ def get_progress(cfg):
     try:
         locks = C._rows(cfg, "/v1/subnets/conviction",
                         {"order_by": "conviction", "order_dir": "desc"}, log)
+        # v1.0.2：conviction 取数失败（429 返回空列表）时必须返回 None，
+        # 不能把 conv 当成 0 算出 ratio=0.0 覆盖真实进度、误报「进度归零」。
+        if not locks:
+            return None, None, None
         pools = C._rows(cfg, "/v1/subnets/pools", {}, log, required=True)
         pool = next((r for r in pools if int(r.get("netuid") or 0) == NETUID), None)
         if not pool:

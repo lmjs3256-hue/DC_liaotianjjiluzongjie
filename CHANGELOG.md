@@ -8,11 +8,15 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.72** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.73** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
 
 ---
+
+## v1.30.73 — 2026-12-19
+
+- **SN74 治理权易主即时推送监控**：新增独立脚本 `sn74_owner_watch.py` + 计划任务 `SN74_Owner_Watch`，每 5 分钟查 taostats `metrics.owner_hotkey`（链上所有权当前值权威字段），一旦 SN74 从旧 owner `5Dnff…GH7L` 变成挑战方 hotkey `5Fxbn…BPuh` 即判定易主成功、推 TG+飞书并自我停用任务；conviction 过门槛但 owner 未变时推一次「已过线待 epoch 生效」提醒。成功判定只认链上 owner 字段变更、不把 99% 进度当成功；429/取数失败跳过本轮不误判；`exports/_sn74_owner_watch_state.json` 去重（成功/过线各只推一次）。安装脚本 `install_sn74_watch_task.ps1`（pythonw + svchost 干净环境，`-MultipleInstances IgnoreNew`）。端到端 mock 验证抓到并修复文案中 `18%` 未转义导致推送抛 `ValueError` 的缺陷。背景：SN74 注册 2025-03-08 已满 1 年，挑战方 8 个地址联合锁仓约 997.5K α、conviction ~660K α、门槛 ~667K α（进度 ~99%）。
 
 ## v1.30.72 — 2026-12-17
 

@@ -17,6 +17,10 @@ taostats 429 限流，把 owner 成功判定（轻量、每轮必查）与进度
 每 60 秒且过线后停查）解耦；心跳日志每分钟一条，避免刷屏。
 v1.0.3：所有端点统一走 _fast_rows 快速失败（429 立即跳、不走长退避），
 进度查询不再卡 30s；429 返回 None 保留上次真实进度，绝不误报「进度归零」。
+v1.0.4：新增「临近成功播报」——进度 >= 99.5% 后每 5 分钟推一次进度（TG+飞书），
+直到 owner 真正易主；成功后随成功通报一并停止（进程 break + 任务自停用）。
+为此把进度查询从「过线提醒推过即永久停查」改为「只要未成功就按 60s 降频持续查」，
+用 last_progress_push 时间戳做 5 分钟节流。文案用 f-string 规避 % 转义坑。
 
 判定口径（事实优先，不臆测）
 ----------------------------
@@ -26,8 +30,11 @@ v1.0.3：所有端点统一走 _fast_rows 快速失败（429 立即跳、不走�
     只有 SubnetOwnerHotkey / metrics.owner_hotkey 才是所有权当前值。
   * 过线提醒：单个 hotkey 聚合 conviction >= 18% eligible 但 owner 尚未变，
     推一次「已过线、待下个 epoch 生效」提醒（一次性，防骚扰）。
+  * 临近成功播报：进度 >= 99.5% 后每 5 分钟推一次进度（可重复），直到成功。
+    仍以 owner 变更为准——99.5% 不是成功，只是「快到了」的进度提示。
   * 429 / 网络失败：跳过本轮、写日志，绝不误判为「未成功」或「无挑战」。
-  * 去重：状态文件记录 pushed.over_line / pushed.success，各只推一次。
+  * 去重：状态文件记录 pushed.over_line / pushed.success（各只推一次）；
+    last_progress_push 时间戳控制临近播报 5 分钟一次。
 
 数据源：taostats 官方 API（复用 taostats_api_key 与 gamma_intel 的退避重试）。
 """
@@ -60,7 +67,9 @@ LOG_PATH = os.path.join(HERE, "sn74_owner_watch.log")
 TZ8 = datetime.timezone(datetime.timedelta(hours=8))
 CHECK_INTERVAL_SEC = 10           # 守护模式检查间隔 10 秒（v1.0.1，原 300 秒）
 PROGRESS_CHECK_SEC = 60           # 进度查询降频：每 60 秒最多一次（省 API，防 429）
-VERSION = "1.0.3"
+NEAR_SUCCESS_RATIO = 0.995        # 临近成功播报门槛：进度 >= 99.5%（v1.0.4）
+NEAR_SUCCESS_PUSH_SEC = 300       # 临近成功播报间隔：每 5 分钟一次（v1.0.4）
+VERSION = "1.0.4"
 
 
 def log(msg):
@@ -80,13 +89,7 @@ def load_cfg():
     return cfg
 
 
-def load_state():
-    if os.path.exists(STATE_PATH):
-        try:
-            with open(STATE_PATH, encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            pass
+def _default_state():
     return {
         "netuid": NETUID,
         "challenger_hotkey": CHALLENGER_HOTKEY,
@@ -99,8 +102,29 @@ def load_state():
         "stage": "watching",
         "last_progress_check": None,
         "last_heartbeat": None,
+        "last_progress_push": None,   # 临近成功播报上次推送时间（v1.0.4）
+        "last_conv": None,            # 最近一次真实 conv/threshold，供非查询轮播报复用
+        "last_threshold": None,
         "pushed": {"over_line": False, "success": False},
     }
+
+
+def load_state():
+    """读状态文件并用默认模板补齐新增字段（老状态文件缺 v1.0.4 字段也能平滑升级）。"""
+    default = _default_state()
+    if os.path.exists(STATE_PATH):
+        try:
+            with open(STATE_PATH, encoding="utf-8") as f:
+                old = json.load(f)
+            if isinstance(old, dict):
+                default.update(old)                    # 旧值覆盖默认
+                pushed = dict(default["pushed"]) if isinstance(default.get("pushed"), dict) else {}
+                pushed.update(old.get("pushed") or {})  # pushed 子字典也合并，防旧文件缺键
+                default["pushed"] = pushed
+            return default
+        except Exception:
+            pass
+    return default
 
 
 def save_state(st):
@@ -273,6 +297,42 @@ def push_over_line(cfg, st, conv, threshold, ratio):
     log("过线提醒已推送 TG + 飞书")
 
 
+def push_near_success(cfg, st, conv, threshold, ratio):
+    """临近成功播报（v1.0.4）：进度 >= 99.5% 后每 5 分钟推一次，直到 owner 易主。
+
+    文案全部用 f-string 拼接，规避 %-格式化下百分号未转义抛 ValueError 的坑
+    （规则 v1.77 教训）。数字保留两位小数，不足 100% 不四舍五入成 100 误导。
+    """
+    now = datetime.datetime.now(TZ8).strftime("%Y-%m-%d %H:%M")
+    pct = ratio * 100
+    pct_txt = f"{pct:.2f}%"
+    gap = max(0.0, threshold - conv)
+    conv_txt = f"{conv:,.0f} α"
+    thr_txt = f"{threshold:,.0f} α"
+    if ratio >= 1.0:
+        progress_line = f"挑战方 conviction 已越过 100% 门槛（{pct_txt}），等 epoch 生效。\n\n"
+    else:
+        progress_line = f"挑战方 conviction 已达门槛的 {pct_txt}，距离 100% 还差 {gap:,.0f} α。\n\n"
+    digest = (
+        "【SN74 挑战快成功了，但还没易主】\n"
+        + progress_line
+        + f"当前 conviction：{conv_txt}\n"
+        f"易主门槛（18% eligible）：{thr_txt}\n"
+        f"进度：{pct_txt}\n"
+        f"播报时间：{now}（北京时间）\n\n"
+        "大白话：挑战方锁进去的 α 已经非常接近（或越过）门槛了，但链上 owner 目前还是旧地址，"
+        "按机制要等 conviction 真正越过门槛、再过一个 epoch 才正式易主。"
+        "所以现在还不能算成功——我会每 5 分钟再报一次进度，一旦 owner 真的换了人，"
+        "马上推「易主成功」通报，这个进度播报也会同时停下。\n\n"
+        "⚠️ 进度接近或越过 100% ≠ 已经易主，以链上 owner_hotkey 字段实际变更为准。\n"
+        "核实：https://taostats.io/subnets/74"
+    )
+    title = f"📊 SN74 挑战进度 {pct_txt}（未易主）"
+    P.push_feishu(cfg, title, digest)
+    P.push_telegram(cfg, title, digest)
+    log(f"临近成功播报已推送 TG + 飞书（进度 {pct_txt}）")
+
+
 def _secs_since(iso_ts):
     """返回距 iso_ts 的秒数；无时间戳或解析失败返回 None。"""
     if not iso_ts:
@@ -310,25 +370,42 @@ def check_once(cfg, st, nopush=False):
             log("易主成功此前已推送，跳过重复推送")
         return "success"
 
-    # ② 过线提醒：降频查进度（conviction+pools 两个重端点）。
-    #    10 秒粒度下若每轮都查会撞 taostats 429；且过线提醒只需推一次，
-    #    已推过就彻底不查。未推过则每 PROGRESS_CHECK_SEC 秒最多查一次。
-    if not st["pushed"].get("over_line"):
-        due = True
-        since = _secs_since(st.get("last_progress_check"))
-        if since is not None and since < PROGRESS_CHECK_SEC:
-            due = False
-        if due:
-            st["last_progress_check"] = now.isoformat()
-            conv, threshold, ratio = get_progress(cfg)
-            if ratio is not None:
-                st["last_ratio"] = ratio
-                if ratio >= 1.0:
-                    log("检测到 conviction 已过门槛（%.1f%%）但 owner 未变" % (ratio * 100))
-                    if not nopush:
-                        push_over_line(cfg, st, conv, threshold, ratio)
-                    st["pushed"]["over_line"] = True
-                    st["stage"] = "over_line"
+    # ② 进度查询（conviction+pools 两个重端点，60 秒降频）+ 过线提醒 + 临近成功播报。
+    #    v1.0.4：不再因「过线提醒推过」而永久停查——只要没成功，进度播报就要持续，
+    #    所以未成功时始终按 PROGRESS_CHECK_SEC 降频查；命中过线/99.5% 各自去重节流。
+    #    429/取数失败 get_progress 返回 None，保留 last_ratio，绝不误判进度归零。
+    since = _secs_since(st.get("last_progress_check"))
+    due = since is None or since >= PROGRESS_CHECK_SEC
+    if due:
+        st["last_progress_check"] = now.isoformat()
+        conv, threshold, ratio = get_progress(cfg)
+        if ratio is not None:
+            st["last_ratio"] = ratio
+            st["last_conv"] = conv
+            st["last_threshold"] = threshold
+            # 过线提醒：conviction 越过门槛但 owner 未变，一次性
+            if ratio >= 1.0 and not st["pushed"].get("over_line"):
+                log("检测到 conviction 已过门槛（%.1f%%）但 owner 未变" % (ratio * 100))
+                if not nopush:
+                    push_over_line(cfg, st, conv, threshold, ratio)
+                st["pushed"]["over_line"] = True
+                st["stage"] = "over_line"
+
+    # 临近成功播报：每轮（10 秒）都检查时间戳，命中 5 分钟就用最近一次真实
+    # 进度播报——这样不受 60 秒查询相位影响，间隔稳定在 ~5 分钟而非 5~6 分钟浮动。
+    # 只在进度查询成功过（last_ratio 有值且 >= 门槛）时才推，429 未取到不臆测。
+    cached_ratio = st.get("last_ratio")
+    if isinstance(cached_ratio, (int, float)) and cached_ratio >= NEAR_SUCCESS_RATIO:
+        last_push = _secs_since(st.get("last_progress_push"))
+        if last_push is None or last_push >= NEAR_SUCCESS_PUSH_SEC:
+            c = st.get("last_conv")
+            t = st.get("last_threshold")
+            if isinstance(c, (int, float)) and isinstance(t, (int, float)):
+                if not nopush:
+                    push_near_success(cfg, st, c, t, cached_ratio)
+                st["last_progress_push"] = now.isoformat()
+                st.setdefault("pushed", {})["near_success_count"] = \
+                    int(st["pushed"].get("near_success_count") or 0) + 1
 
     save_state(st)
     # 心跳日志降频：每 60 秒一条，避免 10 秒轮询刷屏（关键事件上面已单独 log）

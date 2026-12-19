@@ -213,7 +213,7 @@ finally:
 src = open("pipeline.py", encoding="utf-8").read()
 check("pipeline choices 含 emission_rank", '"emission_rank"' in src)
 check("pipeline mode 分支", 'args.mode == "emission_rank"' in src)
-check("pipeline 版本", '__version__ = "1.30.75"' in src or '__version__ = "1.30.76"' in src)
+check("pipeline 版本", any(v in src for v in ('__version__ = "1.30.75"', '__version__ = "1.30.76"', '__version__ = "1.30.77"')))
 tg = open("tg_listener.py", encoding="utf-8").read()
 check("TG 命令分派", 'cmd in ("排放榜", "排放排行", "排放排名", "emissionrank")' in tg)
 check("TG 传 mode", 'args = ["emission_rank"]' in tg)

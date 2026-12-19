@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.76"
+__version__ = "1.30.77"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -5852,7 +5852,7 @@ if __name__ == "__main__":
                     help="用 dtt 群消息库代替 Discord token 导出（避免封号风险，仅群总结命令选 Discord 频道时用；"
                          "失败时手动 /rao、/digest 走 token 应急）")
     ap.add_argument("mode", nargs="?", default="daily",
-                    choices=["daily", "weekly", "repush", "resummarize", "chat", "archive", "research", "research_qa", "digest_qa", "wallet", "community", "community_confirm", "community_reconfirm", "tg_group", "gamma", "challenge", "emission", "emission_rank"],
+                    choices=["daily", "weekly", "repush", "resummarize", "chat", "archive", "research", "research_qa", "digest_qa", "wallet", "community", "community_confirm", "community_reconfirm", "tg_group", "gamma", "challenge", "emission", "emission_rank", "lock_report"],
                     help="daily=导出并推送（可跟日期，省略则前一天）；weekly=周报；"
                          "repush=仅补推已生成的日报（不重导/不重算）；"
                          "resummarize=按反馈重总结（日期 反馈内容 [tg|feishu]）；"
@@ -5869,7 +5869,8 @@ if __name__ == "__main__":
                          "gamma=Gamma 情报汇总（[list|snapshot|week|month|detail|cross|crossweek|crossmonth] [SN] [nopush]，默认 list；cross*=机制2跨子网支付）；"
                          "challenge=链上治理权挑战快照（Conviction 所有权争夺：[nopush]）；"
                          "emission=子网排放比例分配（<SN> [nopush]，所有者/矿工/验证者三方比例）；"
-                         "emission_rank=全网排放榜（省略=前10榜，跟 SN=单子网 [nopush]，排放没开写排放：关）")
+                         "emission_rank=全网排放榜（省略=前10榜，跟 SN=单子网 [nopush]，排放没开写排放：关）；"
+                         "lock_report=指定子网锁仓明细（<SN> [nopush]，列出全部锁仓行含 owner 自锁与发起时间）")
     ap.add_argument("extra", nargs="*",
                     help="daily: 一个或多个日期 YYYY-MM-DD；repush: 日期 [tg|feishu]（省略则双推）；"
                          "resummarize: 日期 反馈内容 [tg|feishu]；chat: [日期] [天数] [tg|feishu]；"
@@ -6092,6 +6093,25 @@ if __name__ == "__main__":
             res = ER.run_emission_rank(cfg, sn=sn, push=push, log=log)
             if not res.get("ok"):
                 log("排放榜查询失败明细：%s" % res.get("error"))
+        elif args.mode == "lock_report":
+            # 指定子网锁仓明细（v1.30.77 / /锁仓 <SN>）：
+            # 列出该子网 conviction 表的**每一行**锁仓（含 owner 自锁、含未达门槛的），
+            # 并反推每笔锁仓的发起时间。与 challenge 的区别：challenge 只报「挑战进度」
+            # （过滤 owner 自锁 + 过滤未达门槛），lock_report 不做任何过滤。
+            import lock_report as LR
+            push = not any(x.lower() in ("nopush", "--no-push") for x in args.extra)
+            rest = [x for x in args.extra if x.lower() not in ("nopush", "--no-push")]
+            sn = None
+            for x in rest:
+                m = re.fullmatch(r"(?:sn)?(\d{1,4})", x, re.IGNORECASE)
+                if m:
+                    sn = int(m.group(1))
+                    break
+            if sn is None:
+                raise RuntimeError("lock_report 需要指定子网编号，例如：python pipeline.py lock_report 43")
+            res = LR.run_lock_report(cfg, sn, push=push, log=log)
+            if not res.get("ok"):
+                log("锁仓明细查询失败明细：%s" % res.get("error"))
         elif args.mode == "community_confirm":
             # 人工确认社区日报的某条冲突：写入对应子网档案 community_digests[].confirm
             # 用法：community_confirm 日期 SN编号 结论 [confirmed|refuted]

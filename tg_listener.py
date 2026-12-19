@@ -385,6 +385,12 @@ HELP = (
     "   /挑战 nopush     只生成不推送（别名 /治理挑战 /所有权）\n"
     "   规则：子网满1年 + 单个 hotkey conviction > 18% eligible alpha → 下个 epoch 易主；\n"
     "   已排除 owner 自身自锁；预计时间按锁仓曲线外推，仅供参考\n"
+    "🔒 /锁仓 指定子网锁仓明细（列出每一行，不做过滤）：\n"
+    "   /锁仓 43         列出 SN43 全部锁仓行：锁仓量、conviction、占门槛比例、\n"
+    "                    发起时间（按 conviction 成熟度反推）、owner 自锁也一并列出\n"
+    "   /锁仓 43 nopush  只生成不推（别名 /锁仓明细 /lock）\n"
+    "   与 /挑战 的区别：/挑战 只报挑战进度（滤掉 owner 自锁与未达门槛者），\n"
+    "   /锁仓 不过滤，用来看「谁在锁、锁多少、什么时候锁的」\n"
     "📊 /排放 子网排放比例分配（bittensor.ai 链上公开数据）：\n"
     "   /排放 50        查 SN50：所有者/矿工/验证者三方排放比例 + 每日分配，飞书+TG双推\n"
     "   /排放 118 nopush  只生成不推送（别名 /排放比例 /排放分配 /emission）\n"
@@ -780,7 +786,7 @@ _KEYBOARD = {
         ["/rao 昨日", "/水聊 昨日"],
         ["/社区今日", "/社区昨日"],
         ["/tg群今日", "/群消息"],
-        ["/gamma 列表", "/挑战"],
+        ["/gamma 列表", "/挑战", "/锁仓 43"],
         ["/排放榜", "/排放 50", "/模型"],
         ["/watch 7", "/weekly"],
         ["/help", "/keyboard"]
@@ -2464,6 +2470,27 @@ def handle(text, chat_id, from_id=None, msg=None):
                    % (scope, "（只生成不推送）" if push_off else "（生成后推送飞书 + TG）"))
         args = ["challenge"] + ([str(netuid)] if netuid is not None else []) + \
                (["nopush"] if push_off else [])
+        run_pipeline(args, chat_id, quiet=True)
+    elif cmd in ("锁仓", "锁仓明细", "lock", "locks", "convictionlock"):
+        # 指定子网锁仓明细（v1.30.77）：列出该子网 conviction 表的每一行锁仓
+        # （含 owner 自锁、含远未达门槛的），并反推每笔的发起时间。
+        # 与 /挑战 <SN> 的区别：/挑战 只报挑战进度（过滤 owner 自锁与未达门槛者），
+        # /锁仓 不做任何过滤，回答「谁在往这个子网锁 α、锁了多少、什么时候锁的」。
+        push_off = any(x.lower() in ("nopush", "--no-push") for x in parts[1:])
+        sn = None
+        for x in parts[1:]:
+            m = re.fullmatch(r"(?:sn)?(\d{1,4})", x.strip().lower())
+            if m:
+                sn = int(m.group(1))
+                break
+        if sn is None:
+            safe_send(chat_id, "🔒 用法：/锁仓 <子网编号>，例如 /锁仓 43（列出 SN43 的每一行锁仓，"
+                               "含 owner 自锁与发起时间）。\n"
+                               "需要看「挑战进度/是否会被接管」请用 /挑战 43。")
+            return
+        send_async(chat_id, "🔒 收到，正在查询 SN%d 的锁仓明细%s，稍等…"
+                   % (sn, "（只生成不推送）" if push_off else "（生成后推送）"))
+        args = ["lock_report", str(sn)] + (["nopush"] if push_off else [])
         run_pipeline(args, chat_id, quiet=True)
     elif cmd in ("排放", "排放比例", "排放分配", "emission"):
         # 子网排放比例分配查询（/排放 SN，如 /排放 50）：所有者/矿工/验证者三方比例。

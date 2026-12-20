@@ -71,11 +71,11 @@ CFG_PATH = os.path.join(HERE, "config.json")
 STATE_PATH = os.path.join(HERE, "exports", "_sn74_owner_watch_state.json")
 LOG_PATH = os.path.join(HERE, "sn74_owner_watch.log")
 TZ8 = datetime.timezone(datetime.timedelta(hours=8))
-CHECK_INTERVAL_SEC = 10           # 守护模式检查间隔 10 秒（v1.0.1，原 300 秒）
-PROGRESS_CHECK_SEC = 60           # 进度查询降频：每 60 秒最多一次（省 API，防 429）
+CHECK_INTERVAL_SEC = 300          # 守护模式检查间隔 5 分钟（v1.0.6，10 秒档被 taostats 免费档限速打死）
+PROGRESS_CHECK_SEC = 300          # 进度查询降频：每 5 分钟最多一次（v1.0.6）
 NEAR_SUCCESS_RATIO = 0.995        # 临近成功播报门槛：进度 >= 99.5%（v1.0.4）
 NEAR_SUCCESS_PUSH_SEC = 300       # 临近成功播报间隔：每 5 分钟一次（v1.0.4）
-VERSION = "1.0.5"
+VERSION = "1.0.6"
 _LAST_MASS = None                 # 最近一次取到的挑战方锁仓总量（mass），供 ETA 估算（v1.0.5）
 
 
@@ -209,12 +209,12 @@ def get_progress(cfg):
     """
     global _LAST_MASS
     locks = _fast_rows(cfg, "/v1/subnets/conviction",
-                       {"order_by": "conviction", "order_dir": "desc"})
+                       {"netuid": NETUID, "order_by": "conviction", "order_dir": "desc"})
     # conviction 取数失败（429）返回 None：保留上次真实进度，
     # 严禁把 conv 当成 0 算出 ratio=0.0 覆盖真实值、误报「进度归零」。
     if locks is None or not locks:
         return None, None, None
-    pools = _fast_rows(cfg, "/v1/subnets/pools")
+    pools = _fast_rows(cfg, "/v1/subnets/pools", {"netuid": NETUID})
     if not pools:
         return None, None, None
     pool = next((r for r in pools if int(r.get("netuid") or 0) == NETUID), None)
@@ -399,9 +399,18 @@ def check_once(cfg, st, nopush=False):
     now = datetime.datetime.now(TZ8)
     m = get_metrics(cfg)
     if not m:
+        # v1.0.6：加连续失败可观测性。5 分钟一轮下若长期 skip（额度/限速），
+        # 日志此前完全静默，与进程死亡无法区分；每累计 6 次（约 30 分钟）记一条。
+        fails = int(st.get("consecutive_fail") or 0) + 1
+        st["consecutive_fail"] = fails
         st["last_check"] = now.isoformat()
         save_state(st)
+        if fails == 1 or fails % 6 == 0:
+            log("取数失败（metrics 429/异常），已连续 %d 轮跳过；进度与心跳暂停更新" % fails)
         return "skip"
+    if st.get("consecutive_fail"):
+        log("取数恢复（此前连续跳过 %d 轮）" % st["consecutive_fail"])
+        st["consecutive_fail"] = 0
     owner_hk = (m.get("owner_hotkey") or "").strip()
     block = m.get("block_number")
     st["last_check"] = now.isoformat()

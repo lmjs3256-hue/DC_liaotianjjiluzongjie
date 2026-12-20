@@ -47,6 +47,7 @@ amount_locked 之和（get_progress 同一批数据顺手算，不新增 API 调
 import argparse
 import datetime
 import json
+import math
 import os
 import subprocess
 import sys
@@ -75,7 +76,10 @@ CHECK_INTERVAL_SEC = 300          # 守护模式检查间隔 5 分钟（v1.0.6�
 PROGRESS_CHECK_SEC = 300          # 进度查询降频：每 5 分钟最多一次（v1.0.6）
 NEAR_SUCCESS_RATIO = 0.995        # 临近成功播报门槛：进度 >= 99.5%（v1.0.4）
 NEAR_SUCCESS_PUSH_SEC = 300       # 临近成功播报间隔：每 5 分钟一次（v1.0.4）
-VERSION = "1.0.6"
+FINAL_PUSH_SEC = 1800             # 越线播报间隔：每 30 分钟一次（v1.0.7）
+PROGRESS_NORMAL_PUSH_SEC = 3600   # 常规播报间隔：每小时一次（v1.0.7）
+PROGRESS_FAST_ETA_SEC = 1800      # ETA <= 30 分钟时切快节奏（v1.0.7）
+VERSION = "1.0.7"
 _LAST_MASS = None                 # 最近一次取到的挑战方锁仓总量（mass），供 ETA 估算（v1.0.5）
 
 
@@ -347,8 +351,11 @@ def _eta_text(conv, threshold, mass):
     return f"预计易主时间：{hint}（按指数成熟外推，仅供参考，不代表必然易主）"
 
 
-def push_near_success(cfg, st, conv, threshold, ratio):
-    """临近成功播报（v1.0.4）：进度 >= 99.5% 后每 5 分钟推一次，直到 owner 易主。
+def push_near_success(cfg, st, conv, threshold, ratio, eta_sec=None, fast=False):
+    """进度播报（v1.0.7 改为两档节奏）。
+
+    fast=True：ETA <= 30 分钟，每 5 分钟推一次（即将易主，需要盯紧）
+    fast=False：常规节奏，每小时推一次（长跑阶段，减少打扰）
 
     文案全部用 f-string 拼接，规避 %-格式化下百分号未转义抛 ValueError 的坑
     （规则 v1.77 教训）。数字保留两位小数，不足 100% 不四舍五入成 100 误导。
@@ -363,25 +370,75 @@ def push_near_success(cfg, st, conv, threshold, ratio):
         progress_line = f"挑战方 conviction 已越过 100% 门槛（{pct_txt}），等 epoch 生效。\n\n"
     else:
         progress_line = f"挑战方 conviction 已达门槛的 {pct_txt}，距离 100% 还差 {gap:,.0f} α。\n\n"
+
+    if fast:
+        head = "【SN74 挑战快成功了，但还没易主】\n"
+        foot = ("大白话：预计 30 分钟内就要摸到门槛了，接下来我会每 5 分钟报一次进度。"
+                "一旦 owner 真的换了人，马上推「易主成功」通报，这个进度播报同时停下。\n\n")
+        title = f"⏱️ SN74 挑战进度 {pct_txt}（即将完成，未易主）"
+    else:
+        head = "【SN74 挑战进度播报】\n"
+        foot = ("大白话：挑战方锁进去的 α 还在按指数曲线往门槛上爬，但链上 owner 目前仍是旧地址，"
+                "所以还不能算成功。常规阶段每小时报一次；一旦预计 30 分钟内能到门槛，"
+                "会自动切换成每 5 分钟一次。真易主了会单独推「易主成功」通报。\n\n")
+        title = f"📊 SN74 挑战进度 {pct_txt}（未易主）"
+
     digest = (
-        "【SN74 挑战快成功了，但还没易主】\n"
+        head
         + progress_line
         + f"当前 conviction：{conv_txt}\n"
         f"易主门槛（18% eligible）：{thr_txt}\n"
         f"进度：{pct_txt}\n"
         + _eta_text(conv, threshold, _LAST_MASS) + "\n"
         f"播报时间：{now}（北京时间）\n\n"
-        "大白话：挑战方锁进去的 α 已经非常接近（或越过）门槛了，但链上 owner 目前还是旧地址，"
-        "按机制要等 conviction 真正越过门槛、再过一个 epoch 才正式易主。"
-        "所以现在还不能算成功——我会每 5 分钟再报一次进度，一旦 owner 真的换了人，"
-        "马上推「易主成功」通报，这个进度播报也会同时停下。\n\n"
-        "⚠️ 进度接近或越过 100% ≠ 已经易主，以链上 owner_hotkey 字段实际变更为准。\n"
+        + foot
+        + "⚠️ 进度接近或越过 100% ≠ 已经易主，以链上 owner_hotkey 字段实际变更为准。\n"
         "核实：https://taostats.io/subnets/74"
     )
-    title = f"📊 SN74 挑战进度 {pct_txt}（未易主）"
     P.push_feishu(cfg, title, digest)
     P.push_telegram(cfg, title, digest)
-    log(f"临近成功播报已推送 TG + 飞书（进度 {pct_txt}）")
+    log(f"进度播报已推送 TG + 飞书（{pct_txt}，{'5分钟档' if fast else '每小时档'}）")
+
+
+def _eta_seconds(conv, threshold):
+    """返回预计到门槛的剩余秒数；不可估算（锁仓不足门槛/参数缺失）返回 None。
+
+    与 _eta_text 同源（C._estimate 的指数成熟模型），只把结果换算成秒，
+    避免播报文案与节奏判定各算一套、互相打架。
+    """
+    try:
+        if not isinstance(conv, (int, float)) or not isinstance(threshold, (int, float)):
+            return None
+        if conv >= threshold:
+            return 0.0
+        mass = _LAST_MASS
+        if not isinstance(mass, (int, float)) or mass <= threshold:
+            return None
+        tau = C._MATURITY_BLOCKS * 12 / 86400.0
+        days = tau * math.log((mass - conv) / (mass - threshold))
+        if days < 0:
+            return 0.0
+        return days * 86400.0
+    except Exception:
+        return None
+
+
+def _push_interval_sec(ratio, eta_sec):
+    """按进度与 ETA 决定本次播报间隔（v1.0.7）。
+
+    分级规则（越往下越频繁）：
+      · 未达 99.5%             → 每小时（PROGRESS_NORMAL_PUSH_SEC）
+      · 已达 99.5% 且 ETA>30m  → 每小时
+      · 已达 99.5% 且 ETA<=30m → 每 5 分钟（NEAR_SUCCESS_PUSH_SEC）
+    已越线（ratio>=1.0）不再播报，由 push_over_line 负责，返回 None。
+    """
+    if not isinstance(ratio, (int, float)):
+        return None
+    if ratio >= 1.0:
+        return None   # 已过门槛：交给一次性过线提醒，进度播报停止
+    if isinstance(eta_sec, (int, float)) and eta_sec <= PROGRESS_FAST_ETA_SEC:
+        return NEAR_SUCCESS_PUSH_SEC
+    return PROGRESS_NORMAL_PUSH_SEC
 
 
 def _secs_since(iso_ts):
@@ -451,21 +508,26 @@ def check_once(cfg, st, nopush=False):
                 st["pushed"]["over_line"] = True
                 st["stage"] = "over_line"
 
-    # 临近成功播报：每轮（10 秒）都检查时间戳，命中 5 分钟就用最近一次真实
-    # 进度播报——这样不受 60 秒查询相位影响，间隔稳定在 ~5 分钟而非 5~6 分钟浮动。
-    # 只在进度查询成功过（last_ratio 有值且 >= 门槛）时才推，429 未取到不臆测。
+    # 进度播报节奏（v1.0.7）：默认每小时一次；一旦 ETA <= 30 分钟，切到每 5 分钟一次。
+    # 每轮都检查时间戳，命中就用最近一次真实进度播报——不受查询相位影响；
+    # 429 未取到新数时沿用缓存真实进度继续按节奏播报，绝不臆测。
     cached_ratio = st.get("last_ratio")
-    if isinstance(cached_ratio, (int, float)) and cached_ratio >= NEAR_SUCCESS_RATIO:
-        last_push = _secs_since(st.get("last_progress_push"))
-        if last_push is None or last_push >= NEAR_SUCCESS_PUSH_SEC:
-            c = st.get("last_conv")
-            t = st.get("last_threshold")
-            if isinstance(c, (int, float)) and isinstance(t, (int, float)):
-                if not nopush:
-                    push_near_success(cfg, st, c, t, cached_ratio)
-                st["last_progress_push"] = now.isoformat()
-                st.setdefault("pushed", {})["near_success_count"] = \
-                    int(st["pushed"].get("near_success_count") or 0) + 1
+    if isinstance(cached_ratio, (int, float)):
+        c = st.get("last_conv")
+        t = st.get("last_threshold")
+        eta_sec = _eta_seconds(c, t)
+        interval = _push_interval_sec(cached_ratio, eta_sec)
+        if interval is not None:
+            last_push = _secs_since(st.get("last_progress_push"))
+            if last_push is None or last_push >= interval:
+                if isinstance(c, (int, float)) and isinstance(t, (int, float)):
+                    fast = interval <= NEAR_SUCCESS_PUSH_SEC
+                    if not nopush:
+                        push_near_success(cfg, st, c, t, cached_ratio, eta_sec=eta_sec, fast=fast)
+                    st["last_progress_push"] = now.isoformat()
+                    st.setdefault("pushed", {})["near_success_count"] = \
+                        int(st["pushed"].get("near_success_count") or 0) + 1
+                    st["push_interval_sec"] = interval
 
     save_state(st)
     # 心跳日志降频：每 60 秒一条，避免 10 秒轮询刷屏（关键事件上面已单独 log）

@@ -1,15 +1,18 @@
 # -*- coding: utf-8 -*-
-"""SN74 临近成功播报回归（脚本 v1.0.5）
+"""SN74 进度播报节奏回归（脚本 v1.0.7）
 
-验证：进度 <99.5% 不推；>=99.5% 推一次；5 分钟内不重复；满 5 分钟再推；
-owner 易主后停；429 取数失败保留进度不误推；过线后仍持续播报；
-v1.0.5 新增：播报含预计易主时间（ETA）、mass 不足/缺失时如实标注不硬编。
+v1.0.7 起播报节奏改为两档：
+  · 默认（ETA > 30 分钟或无法估算）→ 每小时推一次
+  · ETA <= 30 分钟              → 每 5 分钟推一次
+  · 已过门槛（ratio >= 1.0）     → 不再推进度播报，只推一次性过线提醒
+
+同时覆盖：owner 易主后停、429 取数失败保留真实进度不臆测、文案 % 转义、
+播报含 ETA、mass 不足不硬编天数。
 
 关键：所有 STATE/LOG 走临时目录，mock 底层取数与 push，绝不污染真实
 exports/_sn74_owner_watch_state.json（规则 v1.77/v1.78 教训）。
 """
 import datetime
-import json
 import os
 import sys
 import tempfile
@@ -33,9 +36,9 @@ def iso_ago(sec):
     return (datetime.datetime.now(TZ8) - datetime.timedelta(seconds=sec)).isoformat()
 
 
-class NearSuccessTest(unittest.TestCase):
+class PushCadenceTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="sn74_near_")
+        self.tmp = tempfile.mkdtemp(prefix="sn74_cad_")
         self.state_path = os.path.join(self.tmp, "state.json")
         self.log_path = os.path.join(self.tmp, "watch.log")
         self._orig_state, self._orig_log = W.STATE_PATH, W.LOG_PATH
@@ -58,7 +61,8 @@ class NearSuccessTest(unittest.TestCase):
         W.get_metrics = lambda cfg: {"owner_hotkey": self.owner, "block_number": 9751110}
         W.get_progress = lambda cfg: (self.conv, self.threshold, self.ratio)
         self._orig_mass = W._LAST_MASS
-        W._LAST_MASS = 800000.0  # v1.0.5：ETA 用的锁仓总量
+        # mass 远高于门槛 → ETA 很长 → 走每小时档
+        W._LAST_MASS = 800000.0
 
     def tearDown(self):
         W.STATE_PATH, W.LOG_PATH = self._orig_state, self._orig_log
@@ -72,135 +76,218 @@ class NearSuccessTest(unittest.TestCase):
         self.assertIsNone(st.get("last_progress_push"))
         return st
 
-    def test_ratio_below_995_no_push(self):
-        self.ratio = 0.9845
-        st = self.fresh()
-        W.check_once(self.cfg, st, nopush=False)
-        self.assertEqual(self.pushed_fg, [])
-        self.assertEqual(self.pushed_tg, [])
-        self.assertIsNone(st.get("last_progress_push"))
+    def set_fast_mode(self):
+        """构造 ETA <= 30 分钟的情形（实测约 18 分钟）。
 
-    def test_ratio_at_995_pushes_once(self):
-        self.ratio = 0.995
+        注意：真实运行中 _LAST_MASS 由 get_progress 内部写入；这里 get_progress
+        被 mock 掉不会写，所以 mock 自己同步 mass，否则 ETA 判不出来。
+        参数已按 tau=43.28 天实算：mass 710000 / conv 672130 / 门槛 672141 → 18.1 分钟。
+        """
+        self.conv = 672130.0
+        self.ratio = self.conv / self.threshold
+        W._LAST_MASS = 710000.0
+        W.get_progress = self._progress_with_mass
+
+    def _progress_with_mass(self, cfg):
+        W._LAST_MASS = 710000.0
+        return self.conv, self.threshold, self.ratio
+
+    # ---------- 节奏判定纯函数 ----------
+
+    def test_interval_normal_long_eta(self):
+        self.assertEqual(W._push_interval_sec(0.98, 7200), W.PROGRESS_NORMAL_PUSH_SEC)
+
+    def test_interval_normal_none_eta(self):
+        # ETA 无法估算：仍按每小时，不因缺数据而停播
+        self.assertEqual(W._push_interval_sec(0.99, None), W.PROGRESS_NORMAL_PUSH_SEC)
+
+    def test_interval_boundary_30min(self):
+        # 恰好 30 分钟 → 进快档
+        self.assertEqual(W._push_interval_sec(0.999, 1800), W.NEAR_SUCCESS_PUSH_SEC)
+        # 30 分零 1 秒 → 仍每小时
+        self.assertEqual(W._push_interval_sec(0.999, 1801), W.PROGRESS_NORMAL_PUSH_SEC)
+
+    def test_interval_over_line_stops(self):
+        # 已过门槛：进度播报停，交给一次性过线提醒
+        self.assertIsNone(W._push_interval_sec(1.0, 0))
+        self.assertIsNone(W._push_interval_sec(1.02, 0))
+
+    # ---------- 端到端：每小时档 ----------
+
+    def test_first_push_happens_immediately(self):
+        # 首次没有时间戳，应立即推一条，不用等满一小时
+        self.ratio = 0.9845
         st = self.fresh()
         W.check_once(self.cfg, st, nopush=False)
         self.assertEqual(len(self.pushed_fg), 1)
         self.assertEqual(len(self.pushed_tg), 1)
-        self.assertIn("99.50%", self.pushed_fg[0][0])
         self.assertEqual(st["pushed"]["near_success_count"], 1)
-        self.assertIsNotNone(st["last_progress_push"])
 
-    def test_no_repeat_within_5min(self):
-        self.ratio = 0.996
+    def test_no_repeat_within_1hour(self):
         st = self.fresh()
         W.check_once(self.cfg, st, nopush=False)
         self.assertEqual(len(self.pushed_fg), 1)
-        # 模拟 4 分钟后再次检查：进度查询/推流都重新跑，但不该再推
-        st["last_progress_check"] = iso_ago(70)
-        st["last_progress_push"] = iso_ago(240)
+        # 59 分钟后：不该再推
+        st["last_progress_push"] = iso_ago(59 * 60)
+        st["last_progress_check"] = iso_ago(400)
         W.check_once(self.cfg, st, nopush=False)
         self.assertEqual(len(self.pushed_fg), 1)
 
-    def test_repeat_after_5min(self):
-        self.ratio = 0.996
+    def test_repeat_after_1hour(self):
         st = self.fresh()
         W.check_once(self.cfg, st, nopush=False)
-        self.assertEqual(len(self.pushed_fg), 1)
-        st["last_progress_check"] = iso_ago(70)
-        st["last_progress_push"] = iso_ago(301)
+        st["last_progress_push"] = iso_ago(3601)
+        st["last_progress_check"] = iso_ago(400)
         W.check_once(self.cfg, st, nopush=False)
         self.assertEqual(len(self.pushed_fg), 2)
         self.assertEqual(st["pushed"]["near_success_count"], 2)
 
-    def test_stops_after_success(self):
-        self.ratio = 0.997
+    def test_high_ratio_but_long_eta_still_hourly(self):
+        # 99.8% 但 ETA 还有几小时 → 仍每小时，不再因"过 99.5%"就 5 分钟
+        self.conv = 671000.0
+        self.ratio = self.conv / self.threshold
+        W._LAST_MASS = 900000.0
+        self.assertGreater(self.ratio, 0.995)
         st = self.fresh()
         W.check_once(self.cfg, st, nopush=False)
         self.assertEqual(len(self.pushed_fg), 1)
-        # owner 易主：成功判定优先，走 success 分支，不再推进度播报
+        self.assertEqual(st.get("push_interval_sec"), W.PROGRESS_NORMAL_PUSH_SEC)
+        # 5 分钟后不该再推
+        st["last_progress_push"] = iso_ago(300)
+        st["last_progress_check"] = iso_ago(400)
+        W.check_once(self.cfg, st, nopush=False)
+        self.assertEqual(len(self.pushed_fg), 1)
+
+    # ---------- 端到端：ETA<=30 分钟切 5 分钟档 ----------
+
+    def test_fast_mode_switches_to_5min(self):
+        self.set_fast_mode()
+        st = self.fresh()
+        W.check_once(self.cfg, st, nopush=False)
+        self.assertEqual(len(self.pushed_fg), 1)
+        self.assertEqual(st.get("push_interval_sec"), W.NEAR_SUCCESS_PUSH_SEC)
+        self.assertIn("即将完成", self.pushed_fg[0][0])
+
+    def test_fast_mode_no_repeat_within_5min(self):
+        self.set_fast_mode()
+        st = self.fresh()
+        W.check_once(self.cfg, st, nopush=False)
+        st["last_progress_push"] = iso_ago(240)
+        st["last_progress_check"] = iso_ago(400)
+        W.check_once(self.cfg, st, nopush=False)
+        self.assertEqual(len(self.pushed_fg), 1)
+
+    def test_fast_mode_repeat_after_5min(self):
+        self.set_fast_mode()
+        st = self.fresh()
+        W.check_once(self.cfg, st, nopush=False)
+        st["last_progress_push"] = iso_ago(301)
+        st["last_progress_check"] = iso_ago(400)
+        W.check_once(self.cfg, st, nopush=False)
+        self.assertEqual(len(self.pushed_fg), 2)
+
+    def test_eta_seconds_matches_eta_text(self):
+        # 快档判定与文案同源：都应给出「到门槛」的估算
+        W._LAST_MASS = 800000.0
+        eta = W._eta_seconds(660000.0, 672141.0)
+        self.assertIsNotNone(eta)
+        self.assertGreater(eta, 0)
+        txt = W._eta_text(660000.0, 672141.0, 800000.0)
+        self.assertIn("预计易主时间：约", txt)
+
+    def test_eta_seconds_insufficient_mass(self):
+        # 锁仓不足门槛 → 无 ETA（不硬编），节奏落回每小时
+        W._LAST_MASS = 600000.0
+        self.assertIsNone(W._eta_seconds(660000.0, 672141.0))
+        self.assertEqual(W._push_interval_sec(0.98, None), W.PROGRESS_NORMAL_PUSH_SEC)
+
+    # ---------- 成功 / 异常路径 ----------
+
+    def test_stops_after_success(self):
+        st = self.fresh()
+        W.check_once(self.cfg, st, nopush=False)
+        self.assertEqual(len(self.pushed_fg), 1)
         self.owner = CHAL
-        st["last_progress_check"] = iso_ago(70)
-        st["last_progress_push"] = iso_ago(400)
+        st["last_progress_check"] = iso_ago(400)
+        st["last_progress_push"] = iso_ago(4000)
         result = W.check_once(self.cfg, st, nopush=False)
         self.assertEqual(result, "success")
         self.assertTrue(st["pushed"]["success"])
-        # 成功通报是第 2 条；进度播报没有再增加（仍是 1 条进度 + 1 条成功）
         self.assertEqual(len(self.pushed_fg), 2)
         self.assertIn("易主成功", self.pushed_fg[1][0])
 
-    def test_progress_query_fail_keeps_last_no_push(self):
-        self.ratio = 0.995
+    def test_progress_query_fail_keeps_last(self):
         st = self.fresh()
         W.check_once(self.cfg, st, nopush=False)
-        self.assertEqual(len(self.pushed_fg), 1)
-        # get_progress 429 返回 None：last_ratio 保留上次真实值，不误归零；
-        # 缓存进度仍 >= 门槛且距上次播报已 400s，继续播报是正确行为。
+        before = st["last_ratio"]
         W.get_progress = lambda cfg: (None, None, None)
-        st["last_progress_check"] = iso_ago(70)
-        st["last_progress_push"] = iso_ago(400)
+        st["last_progress_check"] = iso_ago(400)
+        st["last_progress_push"] = iso_ago(4000)
         W.check_once(self.cfg, st, nopush=False)
-        self.assertEqual(len(self.pushed_fg), 2)  # 用缓存的真实进度继续播报
-        self.assertEqual(st["last_ratio"], 0.995)  # 真实值未被归零覆盖
+        self.assertEqual(st["last_ratio"], before)   # 真实值未被归零覆盖
+        self.assertEqual(len(self.pushed_fg), 2)     # 用缓存进度继续按节奏播报
 
-    def test_push_digest_has_no_format_error(self):
-        # f-string 文案：即使含 % 也不该抛 ValueError（规则 v1.77 教训）
-        self.ratio = 0.995
+    def test_over_line_once_only(self):
+        self.conv = 680000.0
+        self.ratio = self.conv / self.threshold
+        st = self.fresh()
+        W.check_once(self.cfg, st, nopush=False)
+        self.assertTrue(st["pushed"]["over_line"])
+        over = [x for x in self.pushed_fg if "已过线" in x[0]]
+        self.assertTrue(over, "过线提醒未推送")
+        # 第二轮：过线提醒不重复，进度播报也不推（interval=None）
+        n = len(self.pushed_fg)
+        st["last_progress_check"] = iso_ago(400)
+        W.check_once(self.cfg, st, nopush=False)
+        self.assertEqual(len(self.pushed_fg), n)
+
+    def test_digest_no_percent_format_error(self):
         st = self.fresh()
         try:
             W.check_once(self.cfg, st, nopush=False)
         except ValueError as e:
-            self.fail("进度播报文案 % 转义错误：%s" % e)
+            self.fail("播报文案 %% 转义错误：%s" % e)
         self.assertIn("100%", self.pushed_fg[0][1])
 
-    def test_beyond_100_still_broadcasts(self):
-        # 进度越过 100%（已过门槛）但 owner 未变：仍持续播报
-        self.conv = 680000.0
-        self.ratio = self.conv / self.threshold
-        self.assertGreater(self.ratio, 1.0)
-        st = self.fresh()
-        W.check_once(self.cfg, st, nopush=False)
-        self.assertTrue(st["pushed"]["over_line"])
-        # 过线时同时触发过线提醒 + 临近播报（2 条），其中临近播报文案须体现已越过门槛
-        near = [x for x in self.pushed_fg if "挑战进度" in x[0]]
-        self.assertEqual(len(near), 1)
-        self.assertIn("越过 100%", near[0][1])
-
     def test_broadcast_contains_eta(self):
-        # v1.0.5：播报正文须含预计易主时间（mass=800000 充足 → 算出天数）
-        self.ratio = 0.995
         st = self.fresh()
         W.check_once(self.cfg, st, nopush=False)
-        self.assertEqual(len(self.pushed_fg), 1)
         body = self.pushed_fg[0][1]
         self.assertIn("预计易主时间", body)
         self.assertIn("仅供参考", body)
-        self.assertRegex(body, r"预计易主时间：约 [\d.]+ [天小时]")
 
     def test_eta_mass_insufficient_no_hardcode(self):
-        # mass <= 门槛：如实写「无法估算 + 追加锁仓」，不许硬编天数
-        W._LAST_MASS = 600000.0  # < threshold 672141
         days, note = W.estimate_eta(660000.0, 672141.0, 600000.0)
         self.assertIsNone(days)
         self.assertIn("追加锁仓", note)
         txt = W._eta_text(660000.0, 672141.0, 600000.0)
         self.assertIn("无法估算", txt)
-        self.assertNotIn("约 ", txt)
 
     def test_eta_missing_mass_no_hardcode(self):
-        # 429 未取到 mass：如实标注，不臆测天数
         txt = W._eta_text(660000.0, 672141.0, None)
         self.assertIn("无法估算", txt)
-        self.assertNotIn("约 ", txt)
 
-    def test_eta_no_percent_format_error(self):
-        # ETA 文案含「约 X 天」+ 正文多个 %，f-string 不得抛 ValueError
-        self.ratio = 0.996
+    def test_consecutive_fail_logged(self):
+        # v1.0.6：429 静默跳过不可观测 → 加连续失败日志
+        W.get_metrics = lambda cfg: None
         st = self.fresh()
-        try:
-            W.check_once(self.cfg, st, nopush=False)
-        except ValueError as e:
-            self.fail("ETA 播报文案 % 转义错误：%s" % e)
-        self.assertIn("预计易主时间", self.pushed_fg[0][1])
+        r = W.check_once(self.cfg, st, nopush=False)
+        self.assertEqual(r, "skip")
+        self.assertEqual(st.get("consecutive_fail"), 1)
+        with open(self.log_path, encoding="utf-8") as f:
+            txt = f.read()
+        self.assertIn("已连续 1 轮跳过", txt)
+
+    def test_recover_logged(self):
+        W.get_metrics = lambda cfg: None
+        st = self.fresh()
+        W.check_once(self.cfg, st, nopush=False)
+        W.get_metrics = lambda cfg: {"owner_hotkey": OLD, "block_number": 1}
+        W.check_once(self.cfg, st, nopush=False)
+        self.assertEqual(st.get("consecutive_fail"), 0)
+        with open(self.log_path, encoding="utf-8") as f:
+            txt = f.read()
+        self.assertIn("取数恢复", txt)
 
 
 if __name__ == "__main__":

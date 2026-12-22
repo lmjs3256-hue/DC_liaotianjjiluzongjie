@@ -45,15 +45,66 @@ def _flag_word(v):
     return "未记录"
 
 
+def _fill_from_metrics(sn, inc, log=None):
+    """网页解析失败时，用 taostats metrics 补齐三方比例（v1.0.9 兜底）。
+
+    背景（2026-12-21）：`/排放 8` 报「页面可访问但未解析到收入/回购字段」——
+    bittensor.ai 页面结构变了，SN8 的 RSC payload 不再含 ownerBuybacks/netEmission。
+    但三方分配比例（owner_share/miner_share/validator_share）是 taostats metrics
+    的稳定结构化字段，不依赖网页。
+
+    策略：只在网页源失败（inc['ok'] 为假）时补齐，**不覆盖**网页已解析出的值；
+    补齐成功后把 ok 置真并标注来源，让报告能正常出数据而不是整篇失败。
+    取数失败静默忽略（保持原有失败行为，绝不编造）。
+    """
+    log = log or (lambda s: None)
+    if not isinstance(inc, dict):
+        return inc
+    if inc.get("ok"):
+        return inc          # 网页源成功，不动它
+    try:
+        import pipeline as P
+        import gamma_intel as G
+        cfg = getattr(P, "_CFG", None) or P.load_config()
+        obj = G._api_get(cfg, "/v1/subnets/metrics",
+                         {"page": 1, "limit": 200}, log, _fast=True)
+        rows = obj.get("data") or []
+        row = next((r for r in rows if int(r.get("netuid", -1)) == int(sn)), None)
+        if not row:
+            return inc
+        def _p(v):
+            if v in (None, ""):
+                return None
+            try:
+                return round(float(v) * 100.0, 2)
+            except (TypeError, ValueError):
+                return None
+        op, mp, vp = _p(row.get("owner_share")), _p(row.get("miner_share")), _p(row.get("validator_share"))
+        if op is None and mp is None and vp is None:
+            return inc      # 一个都没有就不算补齐
+        inc = dict(inc)
+        inc.update(ok=True, err="", fallback="metrics",
+                   owner_pct=op, miner_pct=mp, validator_pct=vp,
+                   chain_flags=inc.get("chain_flags") or {})
+        log("排放比例：网页源失败，已用 taostats metrics 补齐三方比例（SN%d）" % int(sn))
+        return inc
+    except Exception as e:
+        log("排放比例 metrics 兜底也失败（保持原失败）：%s" % str(e)[:120])
+        return inc
+
+
 def collect(sn, log=None):
-    """取 SN 的收入/回购源（含三方排放比例 + chain_flags）。失败返回 ok=False 的结构。"""
+    """取 SN 的收入/回购源（含三方排放比例 + chain_flags）。失败返回 ok=False 的结构。
+
+    v1.0.9：网页源失败时用 taostats metrics 兜底补齐三方比例（见 _fill_from_metrics）。
+    """
     log = log or (lambda s: None)
     try:
         inc = R.src_income(int(sn))
     except Exception as e:
         log("排放比例取数异常：%s" % e)
         return {"ok": False, "sn": int(sn), "err": str(e)[:160]}
-    return inc
+    return _fill_from_metrics(int(sn), inc, log)
 
 
 def format_report(sn, inc, now=None):
@@ -84,6 +135,10 @@ def format_report(sn, inc, now=None):
 
     L.append("")
     L.append("【三方排放比例分配】")
+    if inc.get("fallback") == "metrics":
+        L.append("ℹ️ 数据来源：bittensor.ai 页面结构变更未解析到收入/回购，")
+        L.append("　　　三方比例改用 taostats 链上 metrics 补齐（owner/miner/validator_share）；")
+        L.append("　　　每日 α/τ 金额需页面数据，本次未获取，故不列金额。")
     # 用户要求顺序：所有者 → 矿工 → 验证人；每行给出 pct + alpha/tau（页面原文照抄）。
     for label, key in (("所有者（Owner Cut）", "owner"),
                        ("矿工（Miners）", "miner"),

@@ -42,10 +42,12 @@ import json
 import math
 import os
 import re
+import urllib.error
 import urllib.request
 
 import pipeline as P
 import gamma_intel as G
+import taostats_keys as TK
 
 _TZ8 = datetime.timezone(datetime.timedelta(hours=8))
 _GATE = 0.18                       # 所有权转移门槛：18% eligible alpha
@@ -225,22 +227,42 @@ def _owner_storage_key(hotkey):
 
 
 def _rpc_post(cfg, payload, log=None):
-    """POST /v1/rpc/http，走项目代理与 taostats key；fallback=False 防重复提交。"""
-    key = str((cfg or {}).get("taostats_api_key") or "").strip()
-    if not key:
+    """POST /v1/rpc/http，走项目代理与 taostats key；fallback=False 防重复提交。
+
+    v1.0.8：key 改走统一 key 池（taostats_keys），支持多 key 轮换；
+    只配单 key 时取到主 key，行为与旧版一致。POST 不能重试（防重复提交），
+    但撞 429/401/403 时换下一把 key 重发是安全的（上一次并未生效）。
+    """
+    keys = TK.key_list(cfg)
+    if not keys:
         raise RuntimeError("未配置 taostats_api_key，无法查询链上 Owner")
     body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        G.API_BASE + "/v1/rpc/http", data=body,
-        headers={"Authorization": key, "Accept": "application/json",
-                 "Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
-    )
     P._CFG = cfg
-    raw = P.net_open(req, timeout=30, url=G.API_BASE + "/v1/rpc/http", fallback=False)
-    obj = json.loads(raw.decode("utf-8"))
-    if isinstance(obj, list):
-        return obj
-    return [obj]
+    key = keys[0]
+    last = None
+    for i in range(max(1, min(len(keys), 3))):
+        req = urllib.request.Request(
+            G.API_BASE + "/v1/rpc/http", data=body,
+            headers={"Authorization": key, "Accept": "application/json",
+                     "Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
+        )
+        try:
+            raw = P.net_open(req, timeout=30, url=G.API_BASE + "/v1/rpc/http", fallback=False)
+            obj = json.loads(raw.decode("utf-8"))
+            if isinstance(obj, list):
+                return obj
+            return [obj]
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code in (401, 403, 429):
+                nxt = TK.next_key(cfg, key)
+                if nxt and nxt != key:
+                    key = nxt
+                    continue
+            raise
+    if last:
+        raise last
+    raise RuntimeError("taostats RPC 请求失败")
 
 
 def resolve_owner_coldkeys(cfg, hotkeys, log=None):

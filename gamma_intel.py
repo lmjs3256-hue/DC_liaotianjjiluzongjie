@@ -20,11 +20,17 @@ import urllib.parse
 import urllib.request
 
 import pipeline as P
+import taostats_keys as TK
 
 API_BASE = "https://api.taostats.io"
 _TZ8 = datetime.timezone(datetime.timedelta(hours=8))
 _PAGE = 200          # taostats 单页上限
 _MAX_PAGES = 20      # 防失控：单个端点最多翻 20 页（4000 行）
+# v1.0.8：activity 流水端点实测 36,762 行，旧上限 20 页只能取 4,000 行（覆盖 10.9%），
+# 统计口径长期残缺。改为按 pagination.total_items 动态算页数，并给硬上限兜底。
+_MAX_PAGES_HARD = 300   # 硬上限（60,000 行），防接口异常时无限翻页
+_PAGE_DYNAMIC = True    # 允许按 total_items 扩页；False 时退回旧 _MAX_PAGES 行为
+_RECENT_MAX_PAGES = 2   # 「最近 N 条」展示型取数的翻页上限（v1.0.9，防全量 184 页必 429）
 _API_RETRIES = 4     # taostats 429 限流重试次数（v1.30.60）
 # v1.30.76：_fast 模式的「密集试探」参数。taostats 是滑动窗口限流，
 # 实测成功窗口只持续几秒（12-19 06:44 每 5 秒探一次，通过率约 20%）。
@@ -60,21 +66,28 @@ def _api_get(cfg, path, params=None, log=None, _fast=False):
     指数退避 2/4/8/16s 的 4 次机会很容易全部错开窗口。emission_rank 这类
     「一次要取完整页」的调用传 `_fast=True`，改为 8 次 × 1.5 秒的密集试探，
     更容易踩中窗口。SN74 监控等要快速失败的场景不要传此参数。
+
+    v1.0.8（2026-12-21）：多 key 轮换。taostats 限流是**按 key** 计的，
+    撞 429 后换下一把 key 立刻可用（实测单 key 连翻 10 页成功率约 50%，
+    多 key 轮换基本不掉）。配置 `taostats_api_keys` 列表即可启用，
+    只配 `taostats_api_key` 时行为与旧版完全一致。401/403 视为该 key 失效，
+    若还有别的 key 就切走继续，全部失效才抛错。
     """
-    key = str((cfg or {}).get("taostats_api_key") or "").strip()
-    if not key:
+    keys = TK.key_list(cfg)
+    if not keys:
         raise RuntimeError("未配置 taostats_api_key，无法查询 Gamma 情报")
     qs = urllib.parse.urlencode({k: v for k, v in (params or {}).items() if v is not None})
     url = API_BASE + path + ("?" + qs if qs else "")
-    req = urllib.request.Request(url, headers={
-        "Authorization": key,
-        "Accept": "application/json",
-        "User-Agent": "Mozilla/5.0",
-    })
     P._CFG = cfg                      # net_open 的代理策略读这个全局
     attempts = _API_RETRIES_FAST if _fast else _API_RETRIES
+    key = keys[0]
     last = None
     for i in range(attempts):
+        req = urllib.request.Request(url, headers={
+            "Authorization": key,
+            "Accept": "application/json",
+            "User-Agent": "Mozilla/5.0",
+        })
         try:
             raw = P.net_open(req, timeout=30, url=url)
             obj = json.loads(raw.decode("utf-8"))
@@ -84,9 +97,25 @@ def _api_get(cfg, path, params=None, log=None, _fast=False):
         except urllib.error.HTTPError as e:
             last = e
             if e.code in (401, 403):
+                # 该 key 失效：还有别的 key 就换一把继续，全挂了才抛错
+                nxt = TK.next_key(cfg, key)
+                if nxt and nxt != key:
+                    _log(log, "taostats %s HTTP %s：key 尾号 …%s 失效，切下一把 key"
+                         % (path, e.code, key[-4:]))
+                    key = nxt
+                    continue
                 raise RuntimeError("taostats API 拒绝访问（HTTP %s）：taostats_api_key 无效或额度不足" % e.code)
             if e.code != 429:
                 raise
+            # 429：优先换 key（换 key 通常立即可用），没得换再退避等待
+            nxt = TK.next_key(cfg, key)
+            if nxt and nxt != key:
+                _log(log, "taostats %s HTTP 429：key 尾号 …%s 被限，切下一把 key（第 %d/%d 次）"
+                     % (path, key[-4:], i + 1, attempts))
+                key = nxt
+                if _fast:
+                    time.sleep(_FAST_WAIT_SEC)
+                continue
             if _fast:
                 wait = _FAST_WAIT_SEC     # 密集试探：固定短间隔，便于踩中滑动窗口
             else:
@@ -110,15 +139,38 @@ def _api_get(cfg, path, params=None, log=None, _fast=False):
 
 
 def _api_all(cfg, path, params=None, log=None):
-    """翻页取全部行。返回 (rows, total_items)。"""
+    """翻页取全部行。返回 (rows, total_items)。
+
+    v1.0.8：页上限改为按 `pagination.total_items` 动态计算（旧版固定 20 页，
+    遇到 36,762 行的 activity 只能取 4,000 行、覆盖率 10.9%，统计口径残缺）。
+    仍保留 `_MAX_PAGES_HARD` 硬上限防失控；`_PAGE_DYNAMIC=False` 可退回旧行为。
+    取不全时写一条告警日志（含覆盖率），避免"静默截断"再次发生。
+    """
     rows = []
     page = 1
     total = 0
-    while page <= _MAX_PAGES:
+    limit_pages = _MAX_PAGES
+    while page <= limit_pages:
         p = dict(params or {})
         p["page"] = page
         p["limit"] = _PAGE
-        obj = _api_get(cfg, path, p, log)
+        # v1.0.10：翻页过程中偶发单页 429，重试 1 次再放弃（不整体 raise），
+        # 避免单页抖动导致整份报告失败；仍失败则返回已取到的部分行。
+        obj = None
+        for _try in range(2):
+            try:
+                obj = _api_get(cfg, path, p, log)
+                break
+            except Exception as e:
+                if _try == 0:
+                    _log(log, "taostats %s 第 %d 页失败，1.5s 后重试：%s"
+                         % (path, page, str(e)[:100]))
+                    time.sleep(1.5)
+                else:
+                    _log(log, "taostats %s 第 %d 页放弃（已取 %d 行）：%s"
+                         % (path, page, len(rows), str(e)[:100]))
+        if obj is None:
+            break
         data = obj.get("data") or []
         rows.extend(data)
         pag = obj.get("pagination") or {}
@@ -126,6 +178,10 @@ def _api_all(cfg, path, params=None, log=None):
             total = int(pag.get("total_items") or len(rows))
         except (TypeError, ValueError):
             total = len(rows)
+        # 首轮拿到 total 后按需扩容（dynamic 关闭时保持旧上限不变）
+        if _PAGE_DYNAMIC and total > 0:
+            need = (total + _PAGE - 1) // _PAGE
+            limit_pages = min(max(need, _MAX_PAGES), _MAX_PAGES_HARD)
         nxt = pag.get("next_page")
         if not nxt or not data:
             break
@@ -133,7 +189,58 @@ def _api_all(cfg, path, params=None, log=None):
             page = int(nxt)
         except (TypeError, ValueError):
             break
+    if total and len(rows) < total:
+        _log(log, "⚠️ taostats %s 取数不全：%d/%d 行（覆盖 %.1f%%），已翻 %d 页，"
+                  "如需完整数据请配多把 key（taostats_api_keys）"
+             % (path, len(rows), total, len(rows) * 100.0 / total, page - 1 if page else 0))
     return rows, total
+
+
+def recent_activity(cfg, kind=None, need=15, ts_start=None, log=None):
+    """只取「最近 need 条」流水，不翻全量（v1.0.9）。
+
+    背景：activity 端点实测 36,768 行，全量翻页要 184 次请求，单 key 在
+    taostats 滑动窗口限流下必然 429（00:40 / 00:52 两次 /gamma 就是这样挂的）。
+    而展示「最近 N 条付款流水」只需第 1 页（200 条，按时间倒序）。
+
+    策略：从第 1 页顺序翻，累计够 need 行就停；最多翻 _RECENT_MAX_PAGES 页兜底。
+    翻页期间偶发 429 由 _api_get 的低次数重试兜住；仍失败但有部分数据就返回部分，
+    一条都没取到才返回空列表（报告降级为空流水，不影响累计数字——累计来自 subnets）。
+
+    注意：本函数**不参与任何累计求和**，累计口径一律用 subnets 端点的预聚合字段。
+    """
+    params = {}
+    if kind:
+        params["type"] = kind
+    if ts_start is not None:
+        params["timestamp_start"] = int(ts_start)
+    rows = []
+    page = 1
+    while page <= _RECENT_MAX_PAGES:
+        p = dict(params)
+        p["page"] = page
+        p["limit"] = _PAGE
+        try:
+            obj = _api_get(cfg, "/v1/gamma/activity", p, log)
+        except Exception as e:
+            _log(log, "Gamma 最近流水第 %d 页取数失败（已有 %d 行，继续用已有数据）：%s"
+                 % (page, len(rows), str(e)[:120]))
+            break
+        data = obj.get("data") or []
+        rows.extend(data)
+        if len(rows) >= need or not data:
+            break
+        pag = obj.get("pagination") or {}
+        nxt = pag.get("next_page")
+        if not nxt:
+            break
+        try:
+            page = int(nxt)
+        except (TypeError, ValueError):
+            break
+    _log(log, "Gamma 最近流水：取 %d 行（需求 %d，翻了 %d 页）"
+         % (len(rows), need, min(page, _RECENT_MAX_PAGES)))
+    return rows
 
 
 def fetch_subnets(cfg, log=None):
@@ -143,17 +250,26 @@ def fetch_subnets(cfg, log=None):
     return rows
 
 
-def fetch_activity(cfg, kind=None, ts_start=None, ts_end=None, log=None):
-    """支付流水。kind=mint/spend；ts 为 Unix 秒（北京时间自然周期由调用方算）。"""
+def fetch_activity(cfg, kind=None, ts_start=None, ts_end=None, log=None, netuid=None):
+    """支付流水。kind=mint/spend；ts 为 Unix 秒（北京时间自然周期由调用方算）。
+
+    netuid：指定子网时服务端过滤（v1.0.10）。实测 /v1/gamma/activity 支持
+    netuid 参数：SN53 spend=95 行、mint=43 行、全部=1,276 行，而全网全部
+    流水 36,768 行。**不传 netuid 就退化成翻全网**，42 页请求必然撞 429
+    ——这正是 /gamma SN53 统计出全网数据、且频繁超时的根因。
+    """
     params = {}
     if kind:
         params["type"] = kind
+    if netuid is not None:
+        params["netuid"] = int(netuid)
     if ts_start is not None:
         params["timestamp_start"] = int(ts_start)
     if ts_end is not None:
         params["timestamp_end"] = int(ts_end)
     rows, total = _api_all(cfg, "/v1/gamma/activity", params, log)
-    _log(log, "Gamma 取数：流水 %s %d 行（总 %d）" % (kind or "全部", len(rows), total))
+    _log(log, "Gamma 取数：流水 %s%s %d 行（总 %d）" % (
+        kind or "全部", (" SN%d" % int(netuid)) if netuid is not None else "", len(rows), total))
     return rows
 
 
@@ -384,10 +500,17 @@ def _top_payers(acts, limit=5):
 
 
 def report_snapshot(cfg, log=None, now=None):
-    """当前收支总览（累计，全网关+开通子网表 + 最近支付）。"""
+    """当前收支总览（累计，全网关+开通子网表 + 最近支付）。
+
+    v1.0.9（2026-12-21）：修复 activity 全量翻页导致必然 429 的缺陷。
+    本报告的累计口径（铸造/花费/未花/烧 alpha）全部来自 `subnets` 端点
+    （142 行、1 页即可），activity 只用来展示「最近 5 条付款流水」——
+    旧版却拉全量 36,768 行（184 页），单 key 滑动窗口限流下必挂。
+    改为 `recent_activity()` 只取前几页，拿到够展示的量就停，不再翻全量。
+    """
     rows = fetch_subnets(cfg, log)
     enabled = enabled_subnets(rows)
-    acts = fetch_activity(cfg, "spend", log=log)
+    acts = recent_activity(cfg, "spend", need=15, log=log)
     now = now or datetime.datetime.now(_TZ8)
     tot_mint = sum(g_rao(d.get("gamma_minted")) for d in enabled)
     tot_spent = sum(g_rao(d.get("gamma_spent")) for d in enabled)
@@ -474,45 +597,364 @@ def report_period(cfg, scope, log=None, now=None):
             "kind": scope, "mint": tot_mint, "spend": tot_spend}
 
 
-def report_detail(cfg, sn, log=None, now=None):
-    """单子网明细：累计收支 + 本期流水 + 主要付款方。"""
+# ---------------------------------------------------------------------------
+# 单子网收支明细：全量累计 + 每日收支 + 日环比（v1.0.10）
+# ---------------------------------------------------------------------------
+# 链上流水 event_type 语义（实测 /v1/gamma/activity 字段）：
+#   mint           本子网铸造 Γ（客户往本子网充值信用，是本子网的「收入」）
+#   spend          本子网花费 Γ（消耗信用换取服务，是本子网的「支出」）
+#   emission_mint  由某个 source_netuid 的 emission 折算成 Γ 打进本子网
+#                  （机制 2：别的子网付费买本子网服务 → 对本子网是收入）
+#   burn / deposit 等其它类型按出现情况归类，不臆造含义。
+_INCOME_TYPES = ("mint", "emission_mint", "deposit_credit")
+_SPEND_TYPES = ("spend",)
+
+# 单子网流水本地缓存（v1.0.10）：taostats 单 key 滑动窗口限流很紧，SN53 全量
+# 1,276 行要翻 7 页，连续翻必挂。成功取到后落盘，TTL 内直接复用，
+# 既不重复耗额度，也保证用户重复查询时能出报告。
+_ACT_CACHE_DIR = None
+_ACT_CACHE_TTL = 3600      # 1 小时
+
+
+def _act_cache_path(cfg):
+    import os
+    global _ACT_CACHE_DIR
+    if _ACT_CACHE_DIR is None:
+        base = str((cfg or {}).get("cache_dir") or "exports")
+        _ACT_CACHE_DIR = os.path.join(base if os.path.isabs(base)
+                                      else os.path.join(os.getcwd(), base), "gamma_act")
+        try:
+            os.makedirs(_ACT_CACHE_DIR, exist_ok=True)
+        except OSError:
+            _ACT_CACHE_DIR = os.getcwd()
+    return _ACT_CACHE_DIR
+
+
+def _act_cache_get(cfg, sn, ttl=None):
+    """读缓存；过期或不存在返回 None。"""
+    import os
+    ttl = _ACT_CACHE_TTL if ttl is None else ttl
+    if ttl <= 0:
+        return None
+    p = os.path.join(_act_cache_path(cfg), "sn%d.json" % int(sn))
+    try:
+        if not os.path.exists(p):
+            return None
+        if time.time() - os.path.getmtime(p) > ttl:
+            return None
+        with open(p, "r", encoding="utf-8") as f:
+            obj = json.load(f)
+        rows = obj.get("rows")
+        return rows if isinstance(rows, list) and rows else None
+    except (OSError, ValueError):
+        return None
+
+
+def _act_cache_put(cfg, sn, rows):
+    import os
+    if not rows:
+        return
+    p = os.path.join(_act_cache_path(cfg), "sn%d.json" % int(sn))
+    try:
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"sn": int(sn), "ts": time.time(), "rows": rows}, f,
+                      ensure_ascii=False)
+    except OSError:
+        pass
+
+
+def _ev_type(d):
+    """取事件类型。字段名实测为 event_type，兼容旧代码里的 type。"""
+    return str(d.get("event_type") or d.get("type") or "").strip().lower()
+
+
+def _day_key(d):
+    """把 timestamp 换成北京时间日期字符串 YYYY-MM-DD。"""
+    ts = d.get("timestamp")
+    if not ts:
+        return None
+    s = str(ts)
+    try:
+        dt = datetime.datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S")
+        return (dt + datetime.timedelta(hours=8)).strftime("%Y-%m-%d")
+    except ValueError:
+        return s[:10]
+
+
+def sn_activity(cfg, sn, ts_start=None, log=None, use_cache=True, ttl=None):
+    """取指定子网的全部流水（服务端 netuid 过滤，量级 1 页~10 页）。
+
+    与 fetch_activity(cfg, kind) 的区别：这里**必须**传 netuid，否则会退化成
+    翻全网 36,768 行（42 页），既拿错数据也必然撞 429。
+
+    带本地缓存：取数成功即落盘，TTL（默认 1 小时）内重复查询直接复用；
+    取数失败时若有旧缓存则降级用旧缓存（并在日志说明），保证出得来报告。
+    """
+    if use_cache:
+        cached = _act_cache_get(cfg, sn, ttl)
+        if cached is not None:
+            _log(log, "SN%d 流水命中本地缓存 %d 行（%.0f 分钟内）" % (
+                int(sn), len(cached), _ACT_CACHE_TTL / 60.0))
+            return cached
+    try:
+        rows = fetch_activity(cfg, None, ts_start=ts_start, log=log, netuid=int(sn))
+    except Exception as e:
+        stale = _act_cache_get(cfg, sn, ttl=0)
+        if stale:
+            _log(log, "SN%d 流水取数失败（%s），改用本地过期缓存 %d 行"
+                 % (int(sn), str(e)[:80], len(stale)))
+            return stale
+        raise
+    if rows:
+        _act_cache_put(cfg, sn, rows)
+    return rows
+
+
+def agg_daily(acts, sn=None, big_g=1000.0):
+    """按北京时间自然日聚合收支。
+
+    返回 {日期: {"income": Γ, "spend": Γ, "net": Γ,
+                 "income_n": 笔数, "spend_n": 笔数,
+                 "em": Γ, "mint": Γ, "mint_n": n, "em_n": n,
+                 "big": [(Γ, 类型, 地址), ...]}}   # big=单笔 ≥ big_g 的异常大额
+    按日期倒序（最新在前）。
+
+    口径说明（v1.0.10）：
+      income = mint（客户充值）+ emission_mint（其它子网 emission 折算付费）
+      两者分开保留在 mint / em 字段，报告里分列展示——否则单笔巨额 mint
+      会把「每日收入」的形态完全盖住（实测 SN53 12-19 有一笔 115,307 Γ）。
+    """
+    from collections import defaultdict
+    days = defaultdict(lambda: {"income": 0.0, "spend": 0.0, "net": 0.0,
+                                "income_n": 0, "spend_n": 0,
+                                "em": 0.0, "mint": 0.0, "mint_n": 0, "em_n": 0,
+                                "big": []})
+    for a in acts:
+        if sn is not None:
+            try:
+                if int(a.get("netuid")) != int(sn):
+                    continue
+            except (TypeError, ValueError):
+                continue
+        day = _day_key(a)
+        if not day:
+            continue
+        cell = days[day]
+        et = _ev_type(a)
+        g = g_rao(a.get("gamma"))
+        if et in _INCOME_TYPES:
+            cell["income"] += g
+            cell["income_n"] += 1
+            if et == "emission_mint":
+                cell["em"] += g
+                cell["em_n"] += 1
+            elif et == "mint":
+                cell["mint"] += g
+                cell["mint_n"] += 1
+        elif et in _SPEND_TYPES:
+            cell["spend"] += g
+            cell["spend_n"] += 1
+        # 其它类型（burn 等）不计入收支，但保留在流水展示里
+        if g >= big_g:
+            cell["big"].append((g, et or "未知",
+                                short_addr(a.get("hotkey") or a.get("coldkey")
+                                           or a.get("spender"))))
+    for cell in days.values():
+        cell["net"] = cell["income"] - cell["spend"]
+        cell["big"].sort(key=lambda x: x[0], reverse=True)
+    return dict(sorted(days.items(), reverse=True))
+
+
+def _pct_change(cur, prev):
+    """环比涨跌幅百分比。prev<=0 时无法计算，返回 None（不臆造 0% 或 100%）。"""
+    if prev is None or cur is None:
+        return None
+    if prev <= 0:
+        return None
+    return (cur - prev) / prev * 100.0
+
+
+def _chg_str(v):
+    """涨跌幅渲染：正数加 +，None 显示「—」。"""
+    if v is None:
+        return "—（上期为 0，无法计算）"
+    return "%+.1f%%" % v
+
+
+def _chg_short(v):
+    """表格里的紧凑涨跌幅：+12.3% / -5.4% / —。"""
+    if v is None:
+        return "—"
+    return "%+.1f%%" % v
+
+
+def report_detail(cfg, sn, log=None, now=None, days=7):
+    """单子网 Gamma 收支明细：累计 + 每日收支 + 日环比。
+
+    v1.0.10（2026-12-22）：用户指定子网却统计出全网数据的问题修复。
+    旧版 `fetch_activity(cfg, "spend")` 没传 netuid，拉的是**全网** spend
+    流水（8,217 行 / 42 页），再在本地 `if netuid == sn` 过滤——既慢又必然
+    429，而且累计字段本来就来自全网 subnets 行，容易让人误以为是子网数。
+    现在改为服务端 netuid 过滤，并补齐「每日收支 + 较前一日涨跌幅」。
+    """
     now = now or datetime.datetime.now(_TZ8)
+    sn = int(sn)
     rows = fetch_subnets(cfg, log)
-    d = next((x for x in rows if int(x.get("netuid") or -1) == int(sn)), None)
-    acts = fetch_activity(cfg, "spend", log=log)
-    mine = [a for a in acts if str(a.get("netuid")) == str(sn)]
-    lines = ["🔍 %s · Gamma 明细" % sn_name(int(sn)), ""]
+    d = next((x for x in rows if int(x.get("netuid") or -1) == sn), None)
+
+    acts = []
+    acts_err = ""
+    try:
+        acts = sn_activity(cfg, sn, log=log)
+    except Exception as e:
+        acts_err = str(e)[:140]
+        _log(log, "SN%d 流水取数失败（累计部分仍展示）：%s" % (sn, acts_err))
+
+    daily = agg_daily(acts, sn)
+    days_sorted = sorted(daily.keys(), reverse=True)
+    kb = _kb()
+    lines = ["🔍 %s · Gamma 收支明细" % sn_name(sn, kb), ""]
+    lines.append("统计范围：**仅 SN%d**（服务端 netuid=%d 过滤，不含其它子网）" % (sn, sn))
     lines.append("截至：%s（北京时间）" % now.strftime("%Y-%m-%d %H:%M"))
     lines.append("")
+
+    # ---------- 一、累计收支（来自 subnets 端点预聚合字段）----------
+    lines.append("【一、累计收支（自开通至今）】")
     if not d:
-        lines.append("未查到该子网的 Gamma 链上状态。")
+        lines.append("⚠️ 未查到该子网的 Gamma 链上状态（可能未开通）。")
     else:
+        minted = g_rao(d.get("gamma_minted"))
+        spent = g_rao(d.get("gamma_spent"))
+        outstanding = g_rao(d.get("gamma_outstanding"))
+        burned = g_rao(d.get("alpha_burned_for_gamma"))
         lines.append("开通状态：%s ｜ Gamma 价格：%s" % (
-            "✅ 已开通" if d.get("gamma_enabled") else "未开通", d.get("gamma_price")))
-        lines.append("累计：铸造 %s Γ ｜ 花费 %s Γ ｜ 未花 %s Γ ｜ 烧 alpha %s" % (
-            fmt_g(d.get("gamma_minted")), fmt_g(d.get("gamma_spent")),
-            fmt_g(d.get("gamma_outstanding")), fmt_g(d.get("alpha_burned_for_gamma"))))
-        lines.append("笔数：铸造 %s ｜ 花费 %s ｜ deposit %s 个" % (
+            "✅ 已开通" if d.get("gamma_enabled") else "未开通",
+            d.get("gamma_price")))
+        lines.append("铸造（收入）：%s Γ" % fmt_g(d.get("gamma_minted")))
+        lines.append("花费（支出）：%s Γ" % fmt_g(d.get("gamma_spent")))
+        lines.append("未花余额　：%s Γ" % fmt_g(d.get("gamma_outstanding")))
+        lines.append("烧 alpha　：%s α" % fmt_g(d.get("alpha_burned_for_gamma")))
+        if minted > 0:
+            lines.append("资金使用率：%.1f%%（已花 / 已铸造）" % (spent / minted * 100.0))
+        lines.append("笔数：铸造 %s ｜ 花费 %s ｜ deposit %s" % (
             d.get("mint_count"), d.get("spend_count"), d.get("deposit_count")))
         shares = d.get("gamma_emission_shares") or []
         if shares:
-            lines.append("emission 分配：")
+            lines.append("emission 对外分配：")
             for s in shares:
-                lines.append("- → SN%s %s（机制2，另算）" % (
+                lines.append("- → SN%s %s（机制 2，另算）" % (
                     s.get("target_netuid"), format(share_pct(s.get("share")), ".1f") + "%"))
     lines.append("")
-    lines.append("【最近付款流水】（钱包 → 本子网，最多 10 条）")
-    if not mine:
-        lines.append("（近期无花费记录）")
-    for a in mine[:10]:
-        lines.append("- %s → %s Γ（%s）" % (
-            short_addr(a.get("hotkey") or a.get("coldkey")), fmt_g(a.get("gamma")),
-            (a.get("timestamp") or "")[:16].replace("T", " ")))
+
+    # ---------- 二、每日收支 + 日环比 ----------
+    lines.append("【二、每日收支与环比（北京时间自然日，近 %d 天）】" % days)
+    lines.append("口径：收入 = 客户充值 mint + 跨网 emission；支出 = 花费 spend")
+    if acts_err:
+        lines.append("⚠️ 流水取数失败，本节无法生成：%s" % acts_err)
+        lines.append("   （累计数据仍有效，来自 subnets 端点；稍后重发即可）")
+    elif not daily:
+        lines.append("（该子网近期无流水记录）")
+    else:
+        lines.append("")
+        lines.append("日期　　　｜收入Γ ｜支出Γ ｜净额Γ ｜收入环比｜支出环比")
+        for i, day in enumerate(days_sorted[:days]):
+            c = daily[day]
+            prev = daily[days_sorted[i + 1]] if i + 1 < len(days_sorted) else None
+            inc_chg = _pct_change(c["income"], prev["income"]) if prev else None
+            sp_chg = _pct_change(c["spend"], prev["spend"]) if prev else None
+            lines.append("%s｜%7.2f｜%7.2f｜%+7.2f｜%7s｜%7s" % (
+                day, c["income"], c["spend"], c["net"],
+                _chg_short(inc_chg) if prev else "—",
+                _chg_short(sp_chg) if prev else "—"))
+        # 收入构成拆分：mint（客户真金白银）vs emission（跨网折算）
+        lines.append("")
+        lines.append("收入构成拆分（避免单笔大额盖住日常形态）：")
+        for day in days_sorted[:days]:
+            c = daily[day]
+            lines.append("- %s：客户充值 %.2f Γ（%d 笔）｜ 跨网 emission %.2f Γ（%d 笔）" % (
+                day, c["mint"], c["mint_n"], c["em"], c["em_n"]))
+        # 异常大额单笔提示
+        bigs = [(day, b) for day in days_sorted[:days] for b in daily[day]["big"]]
+        if bigs:
+            lines.append("")
+            lines.append("⚠️ 期间存在单笔 ≥1,000 Γ 的大额流水（会主导当日数字）：")
+            for day, (g, et, who) in bigs[:5]:
+                lines.append("- %s：%s %.2f Γ（%s）" % (day, et, g, who))
+            lines.append("  这类单笔多为批量铸造/结算，看不代表日常业务量。")
+        # 今日 vs 昨日单独点明（用户最关心这一句）
+        if days_sorted:
+            today_k = days_sorted[0]
+            c0 = daily[today_k]
+            if len(days_sorted) >= 2:
+                y_k = days_sorted[1]
+                c1 = daily[y_k]
+                lines.append("")
+                lines.append("📈 最新一日（%s）对比前一日（%s）：" % (today_k, y_k))
+                lines.append("  收入 %.2f Γ（%s）｜ 支出 %.2f Γ（%s）｜ 净额 %+.2f Γ（%+.2f）" % (
+                    c0["income"], _chg_str(_pct_change(c0["income"], c1["income"])),
+                    c0["spend"], _chg_str(_pct_change(c0["spend"], c1["spend"])),
+                    c0["net"], c0["net"] - c1["net"]))
+                lines.append("  客户充值：本日 %.2f Γ（%s）｜ 前日 %.2f Γ" % (
+                    c0["mint"], _chg_str(_pct_change(c0["mint"], c1["mint"])), c1["mint"]))
+                lines.append("  跨网emission：本日 %.2f Γ（%s）｜ 前日 %.2f Γ" % (
+                    c0["em"], _chg_str(_pct_change(c0["em"], c1["em"])), c1["em"]))
+            else:
+                lines.append("")
+                lines.append("📈 最新一日（%s）：收入 %.2f Γ ｜ 支出 %.2f Γ ｜ 净额 %+.2f Γ" % (
+                    today_k, c0["income"], c0["spend"], c0["net"]))
+                lines.append("  （前一日无流水，无法计算环比）")
+
+            # 常态（剔除 ≥big_g 大额单笔）环比：把批量结算剔掉，才看得清日常趋势
+            if bigs:
+                norm = {}
+                for day in days_sorted[:days]:
+                    c = daily[day]
+                    # 大额 mint/spend 按类型从对应口径里扣掉
+                    bm = sum(b[0] for b in c["big"] if b[1] in _INCOME_TYPES)
+                    bs = sum(b[0] for b in c["big"] if b[1] in _SPEND_TYPES)
+                    ni = max(c["income"] - bm, 0.0)
+                    ns = max(c["spend"] - bs, 0.0)
+                    norm[day] = (ni, ns)
+                nk = [d for d in days_sorted[:days] if d in norm]
+                if len(nk) >= 2:
+                    ni0, ns0 = norm[nk[0]]
+                    ni1, ns1 = norm[nk[1]]
+                    lines.append("")
+                    lines.append("🔍 剔除单笔大额后（常态业务量）%s vs %s：" % (nk[0], nk[1]))
+                    lines.append("  收入 %.2f Γ（%s）｜ 支出 %.2f Γ（%s）" % (
+                        ni0, _chg_str(_pct_change(ni0, ni1)),
+                        ns0, _chg_str(_pct_change(ns0, ns1))))
+                    lines.append("  说明：大额单笔多为同地址批量铸造+消费（内部结算），")
+                    lines.append("        它会把环比百分比放大到失真，常态口径更能反映真实趋势。")
     lines.append("")
-    lines.append("📝 解读：该子网累计花费 %s Γ、未花 %s Γ；付款方均为链上地址，不推断客户身份。" % (
-        fmt_g(d.get("gamma_spent")) if d else "0", fmt_g(d.get("gamma_outstanding")) if d else "0"))
-    title = "🔍 Gamma 明细 · %s · %s" % (sn_name(int(sn)), now.strftime("%Y-%m-%d"))
-    return {"ok": True, "title": title, "digest": "\n".join(lines), "kind": "detail", "sn": int(sn)}
+
+    # ---------- 三、最近流水 ----------
+    mine = [a for a in acts if str(a.get("netuid")) == str(sn)]
+    mine.sort(key=lambda x: str(x.get("timestamp") or ""), reverse=True)
+    lines.append("【三、最近流水（本子网，最多 10 条）】")
+    if not mine:
+        lines.append("（近期无流水记录）")
+    for a in mine[:10]:
+        et = _ev_type(a)
+        tag = {"mint": "充值", "spend": "花费", "emission_mint": "跨网emission",
+               "burn": "销毁"}.get(et, et or "未知")
+        src = a.get("source_netuid")
+        extra = (" ← SN%s" % src) if src not in (None, "", sn) else ""
+        lines.append("- %s ｜ %s %s Γ%s ｜ %s" % (
+            (a.get("timestamp") or "")[:16].replace("T", " "),
+            tag, fmt_g(a.get("gamma")), extra,
+            short_addr(a.get("hotkey") or a.get("coldkey") or a.get("spender"))))
+    lines.append("")
+
+    lines.append("📝 口径说明：")
+    lines.append("· 收入 = mint（客户充值）+ emission_mint（其它子网 emission 买本子网服务）")
+    lines.append("· 支出 = spend（消耗 Γ 调用本子网服务）；净额 = 收入 − 支出")
+    lines.append("· 累计四字段取自 subnets 端点预聚合值；每日流水按北京时间自然日归集")
+    lines.append("· 取数失败 ≠ 没有流水，失败时本节标注原因而不填 0")
+
+    title = "🔍 SN%d Gamma 收支 · %s" % (sn, now.strftime("%Y-%m-%d"))
+    return {"ok": True, "title": title, "digest": "\n".join(lines),
+            "kind": "detail", "sn": sn, "daily": daily}
 
 
 # ---------------------------------------------------------------------------

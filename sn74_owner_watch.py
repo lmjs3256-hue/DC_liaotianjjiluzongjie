@@ -61,6 +61,7 @@ sys.path.insert(0, HERE)
 import pipeline as P
 import gamma_intel as G
 import challenge_intel as C
+import taostats_keys as TK
 
 NETUID = 74
 CHALLENGER_HOTKEY = "5FxbnWf1rjbE869u7gAmJH4wjU4qCeDMx8cYBrnW3yBpBPuh"
@@ -78,8 +79,9 @@ NEAR_SUCCESS_RATIO = 0.995        # 临近成功播报门槛：进度 >= 99.5%�
 NEAR_SUCCESS_PUSH_SEC = 300       # 临近成功播报间隔：每 5 分钟一次（v1.0.4）
 FINAL_PUSH_SEC = 1800             # 越线播报间隔：每 30 分钟一次（v1.0.7）
 PROGRESS_NORMAL_PUSH_SEC = 3600   # 常规播报间隔：每小时一次（v1.0.7）
-PROGRESS_FAST_ETA_SEC = 1800      # ETA <= 30 分钟时切快节奏（v1.0.7）
-VERSION = "1.0.7"
+PROGRESS_FAST_ETA_SEC = 3600      # ETA <= 60 分钟时切快节奏（v1.0.8，30→60 分钟）
+PROGRESS_DELTA_RATIO = 0.0005     # 进度涨幅 >= 0.05 个百分点即播报（v1.0.8，脱离纯时间节流）
+VERSION = "1.0.8"
 _LAST_MASS = None                 # 最近一次取到的挑战方锁仓总量（mass），供 ETA 估算（v1.0.5）
 
 
@@ -114,6 +116,7 @@ def _default_state():
         "last_progress_check": None,
         "last_heartbeat": None,
         "last_progress_push": None,   # 临近成功播报上次推送时间（v1.0.4）
+        "last_push_ratio": None,      # 上次播报时的进度，供涨幅触发判定（v1.0.8）
         "last_conv": None,            # 最近一次真实 conv/threshold，供非查询轮播报复用
         "last_threshold": None,
         "pushed": {"over_line": False, "success": False},
@@ -154,12 +157,17 @@ def _fast_rows(cfg, path, params=None, max_pages=20):
     10s 下一轮必能补捕获，快速失败既守住节奏又降低对 taostats 的压力。
     429 静默跳过不刷日志；401/403/其他错误/网络异常记一条日志。
     返回 None 表示"本轮取数失败"（调用方据此跳过，绝不臆测为 0 或无数据）。
+
+    v1.0.9：多 key 轮换。撞 429 且还有别的 key 时，换 key 立即重发同一页
+    （仍是快速失败——只换 key 不等待），比跳过整轮更快补到数据。
+    只配单 key 时行为与旧版完全一致。
     """
-    key = str((cfg or {}).get("taostats_api_key") or "").strip()
-    if not key:
+    keys = TK.key_list(cfg)
+    if not keys:
         log("未配置 taostats_api_key，本轮跳过")
         return None
     P._CFG = cfg
+    key = keys[0]
     rows = []
     page = 1
     while page <= max_pages:
@@ -175,7 +183,12 @@ def _fast_rows(cfg, path, params=None, max_pages=20):
             obj = json.loads(raw.decode("utf-8"))
         except urllib.error.HTTPError as e:
             if e.code == 429:
-                return None  # 429 静默跳过，10s 后下一轮自然重试
+                # 换 key 重发同一页（立即可用，不等待）
+                nxt = TK.next_key(cfg, key)
+                if nxt and nxt != key:
+                    key = nxt
+                    continue
+                return None  # 无 key 可换：静默跳过，10s 后下一轮自然重试
             log("%s HTTP %s，本轮跳过" % (path, e.code))
             return None
         except Exception as e:
@@ -424,12 +437,12 @@ def _eta_seconds(conv, threshold):
 
 
 def _push_interval_sec(ratio, eta_sec):
-    """按进度与 ETA 决定本次播报间隔（v1.0.7）。
+    """按进度与 ETA 决定本次播报间隔（v1.0.8）。
 
     分级规则（越往下越频繁）：
       · 未达 99.5%             → 每小时（PROGRESS_NORMAL_PUSH_SEC）
-      · 已达 99.5% 且 ETA>30m  → 每小时
-      · 已达 99.5% 且 ETA<=30m → 每 5 分钟（NEAR_SUCCESS_PUSH_SEC）
+      · 已达 99.5% 且 ETA>60m  → 每小时
+      · 已达 99.5% 且 ETA<=60m → 每 5 分钟（NEAR_SUCCESS_PUSH_SEC）
     已越线（ratio>=1.0）不再播报，由 push_over_line 负责，返回 None。
     """
     if not isinstance(ratio, (int, float)):
@@ -439,6 +452,25 @@ def _push_interval_sec(ratio, eta_sec):
     if isinstance(eta_sec, (int, float)) and eta_sec <= PROGRESS_FAST_ETA_SEC:
         return NEAR_SUCCESS_PUSH_SEC
     return PROGRESS_NORMAL_PUSH_SEC
+
+
+def _should_push_by_delta(st, ratio, last_push_sec):
+    """进度比上次播报涨了 >= PROGRESS_DELTA_RATIO 就提前播报（v1.0.8）。
+
+    解决纯时间节流撞不上查询相位的问题：5 分钟一拍遇上 3600 秒阈值，
+    每轮取数耗时漂移会让检查时刻逐渐偏离整点，可能白等一小时。
+    只要进度确有实质前进（>= 0.05 个百分点），就不受 1 小时门槛限制，
+    但仍保留最小 60 秒间隔，避免同一波数据连推。
+    """
+    if not isinstance(ratio, (int, float)):
+        return False
+    if last_push_sec is not None and last_push_sec < 60:
+        return False
+    base = st.get("last_push_ratio")
+    if not isinstance(base, (int, float)):
+        return False
+    return (ratio - base) >= PROGRESS_DELTA_RATIO
+
 
 
 def _secs_since(iso_ts):
@@ -519,15 +551,22 @@ def check_once(cfg, st, nopush=False):
         interval = _push_interval_sec(cached_ratio, eta_sec)
         if interval is not None:
             last_push = _secs_since(st.get("last_progress_push"))
-            if last_push is None or last_push >= interval:
+            by_time = last_push is None or last_push >= interval
+            by_delta = _should_push_by_delta(st, cached_ratio, last_push)
+            if by_time or by_delta:
                 if isinstance(c, (int, float)) and isinstance(t, (int, float)):
                     fast = interval <= NEAR_SUCCESS_PUSH_SEC
+                    prev_ratio = st.get("last_push_ratio")
                     if not nopush:
                         push_near_success(cfg, st, c, t, cached_ratio, eta_sec=eta_sec, fast=fast)
                     st["last_progress_push"] = now.isoformat()
+                    st["last_push_ratio"] = cached_ratio
                     st.setdefault("pushed", {})["near_success_count"] = \
                         int(st["pushed"].get("near_success_count") or 0) + 1
                     st["push_interval_sec"] = interval
+                    if by_delta and not by_time and isinstance(prev_ratio, (int, float)):
+                        log("进度涨幅触发播报（较上次 +%.3f 个百分点，未满 %d 分钟周期）"
+                            % ((cached_ratio - prev_ratio) * 100, interval // 60))
 
     save_state(st)
     # 心跳日志降频：每 60 秒一条，避免 10 秒轮询刷屏（关键事件上面已单独 log）

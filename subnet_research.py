@@ -737,9 +737,27 @@ def src_income(sn):
             "half_late": round(sum(s["pb"] for s in series[len(series)//2:]), 2),
         }
 
-    out["ok"] = bool(out.get("owner_tao") or out.get("ob") or out.get("protocol_buy"))
+    # v1.0.9（2026-12-21）：ok 判定漏了三方排放比例。此前只认
+    # owner_tao/ob/protocol_buy 三件套，导致 SN8 这类「三方比例和每日排放都
+    # 解析成功、但页面没有 ownerBuybacks/netEmission」的子网被判失败，
+    # 报「页面可访问但未解析到收入/回购字段」，实际数据是有的。
+    # 现在把三方比例与每日排放也纳入成功判定——只要有任一可用数据就不算失败。
+    _has_split = any(out.get(k + "_pct") is not None
+                     for k in ("owner", "miner", "validator"))
+    out["ok"] = bool(out.get("owner_tao") or out.get("ob") or out.get("protocol_buy")
+                     or _has_split or out.get("daily_alpha") or out.get("daily_tao"))
     if not out["ok"]:
         out["err"] = "页面可访问但未解析到收入/回购字段"
+    else:
+        # 记录哪些模块缺失，供报告如实标注（不静默、不当成完整数据）
+        missing = []
+        if not out.get("ob"):
+            missing.append("所有者回购")
+        if not out.get("protocol_buy"):
+            missing.append("协议回购")
+        if not out.get("emission"):
+            missing.append("净排放窗口")
+        out["missing_parts"] = missing
     # v1.30.45：三项链上开关/支付状态并入收入源（收入模块统一呈现）。
     # 这是 taostats API 数据，不是 bittensor.ai 页面数据，取数失败不影响收入主流程。
     out["chain_flags"] = src_chain_flags(sn)

@@ -112,6 +112,26 @@ def _emission_val(r):
         return None
 
 
+def _share_pct(v):
+    """三方分配比例是 0~1 浮点（或字符串）；转百分比。缺失返回 None。"""
+    if v in (None, ""):
+        return None
+    try:
+        return float(v) * 100.0
+    except (TypeError, ValueError):
+        return None
+
+
+def _rao_to_tao_alpha(v):
+    """emission 等链上字段是 rao（1e-9）；转成浮点数量（单位 rao→1）。"""
+    if v in (None, ""):
+        return None
+    try:
+        return float(v) / 1e9
+    except (TypeError, ValueError):
+        return None
+
+
 def _flag_word(v):
     """三态：开 / 关 / 未记录（未记录≠关）。"""
     if v is True:
@@ -171,9 +191,17 @@ def collect(cfg, log=None):
     rows.sort(key=lambda x: x["pct"], reverse=True)
     for i, x in enumerate(rows, 1):
         x["rank"] = i
+    # v1.0.9：保留原始 metrics 行，供单子网详情展示三方分配比例、TAO 日排放等
+    raw_by_sn = {}
+    for r in metrics:
+        try:
+            raw_by_sn[int(r.get("netuid"))] = r
+        except (TypeError, ValueError):
+            continue
     return {"ok": True, "rows": rows, "total_emission": total,
             "total_subnets": len(rows), "names": load_names(), "flags": flags,
-            "flags_ok": flags_ok, "flags_err": flags_err, "err": ""}
+            "flags_ok": flags_ok, "flags_err": flags_err, "err": "",
+            "raw": raw_by_sn}
 
 
 def collect_one(cfg, sn, log=None):
@@ -223,25 +251,148 @@ def format_top_report(res, now=None):
 
 
 def format_one_report(res, sn, now=None):
+    """单子网排放详情（v1.0.9 扩展）。
+
+    用户 12-21 要求：单独子网查询除「排放比例分配」外，新增排放排名、排放占比等
+    详细信息。原版只有 4 行（比例/排名/开关），信息量不足。
+    现补：全网排名位次与前后对比、排放份额绝对值、三方分配比例（所有者/矿工/
+    验证者）、TAO/alpha 日排放量、alpha 价格与日排放估值、子网基本状态。
+    数据全部来自 metrics 同一批行（**不新增端点、不新增请求**，防 429）。
+    """
     now = now or datetime.datetime.now(_TZ8)
     sn = int(sn)
     title = "📊 SN%d 排放 · %s" % (sn, now.strftime("%Y-%m-%d %H:%M"))
     L = [
         title,
-        "数据源：taostats /v1/subnets/metrics（emission 份额）｜ /v1/subnets/pools（排放开关）｜ 名称取本地子网库",
+        "数据源：taostats /v1/subnets/metrics｜/v1/subnets/pools（开关）｜名称取本地子网库",
         "",
     ]
     if not res.get("ok"):
-        L.append("⚠️ SN%d 排放取数失败（%s）；查询失败 ≠ 没有排放，不编造数据。" % (sn, res.get("err") or "未知原因"))
+        L.append("⚠️ SN%d 排放取数失败（%s）；查询失败 ≠ 没有排放，不编造数据。"
+                 % (sn, res.get("err") or "未知原因"))
         return "\n".join(L)
 
     x = res["one"]
     names = res.get("names") or {}
     name = names.get(sn) or "未知"
+    rows = res.get("rows") or []
+    n_total = res.get("total_subnets") or len(rows)
+    rank = x["rank"]
+    pct = x["pct"]
+
+    # ---------- 一、排放占比与排名 ----------
+    L.append("【一、排放占比与排名】")
     L.append(f"子网：SN{sn} {name}")
-    L.append(f"排放比例：{x['pct']:.2f}%（占全网 emission 份额）")
-    L.append(f"全网排名：第 {x['rank']} / {res['total_subnets']} 个有效子网")
+    L.append(f"排放比例：{pct:.2f}%（占全网 emission 份额）")
+    L.append(f"排放占比：{pct:.3f}%（三位小数，供精细对比）")
+    L.append(f"全网排名：第 {rank} / {n_total}")
+    # 位次说明：头部/腰部/尾部，便于快速定位量级
+    if n_total > 0:
+        top_ratio = rank / n_total
+        if rank <= 10:
+            tier = "头部（前 10）"
+        elif top_ratio <= 0.25:
+            tier = "靠前（前 25%）"
+        elif top_ratio <= 0.5:
+            tier = "中上（前 50%）"
+        elif top_ratio <= 0.75:
+            tier = "中下（前 75%）"
+        else:
+            tier = "尾部（后 25%）"
+        L.append(f"位次区间：{tier}")
+    # 与榜首/中位数对比，给出量级感
+    if rows:
+        lead = rows[0]
+        if lead["pct"] > 0 and lead["sn"] != sn:
+            L.append(f"榜首对比：是榜首 SN{lead['sn']}（{lead['pct']:.3f}%）的 "
+                     f"{pct / lead['pct'] * 100:.1f}%")
+        elif lead["sn"] == sn:
+            L.append("榜首对比：本子网即全网榜首")
+        med = rows[len(rows) // 2]["pct"]
+        if med > 0:
+            L.append(f"中位对比：是全网中位数（{med:.3f}%）的 {pct / med:.1f} 倍")
     L.append(f"排放：{_flag_word(x.get('flag'))}")
+    L.append("")
+
+    # ---------- 二、三方分配比例 ----------
+    raw = (res.get("raw") or {}).get(sn) or {}
+    owner_p = _share_pct(raw.get("owner_share"))
+    miner_p = _share_pct(raw.get("miner_share"))
+    val_p = _share_pct(raw.get("validator_share"))
+    if any(v is not None for v in (owner_p, miner_p, val_p)):
+        L.append("【二、三方分配比例】")
+        if owner_p is not None:
+            note = "（所有者不抽成，全额分给矿工/验证者）" if owner_p == 0 else ""
+            L.append(f"所有者：{owner_p:.2f}%{note}")
+        if miner_p is not None:
+            L.append(f"矿工　：{miner_p:.2f}%")
+        if val_p is not None:
+            L.append(f"验证者：{val_p:.2f}%")
+            vr = _share_pct(raw.get("validator_root_share"))
+            va = _share_pct(raw.get("validator_alpha_share"))
+            if vr is not None or va is not None:
+                parts = []
+                if vr is not None:
+                    parts.append(f"Root {vr:.2f}%")
+                if va is not None:
+                    parts.append(f"Alpha {va:.2f}%")
+                L.append(f"　验证者细分：{' ｜ '.join(parts)}")
+        bs = _share_pct(raw.get("burn_share"))
+        rs = _share_pct(raw.get("recycle_share"))
+        if (bs or 0) > 0 or (rs or 0) > 0:
+            L.append(f"销毁/回收：burn {bs or 0:.2f}% ｜ recycle {rs or 0:.2f}%")
+        L.append("说明：三方比例之和为 100%，指该子网自身 emission 怎么分，与全网占比无关。")
+        L.append("")
+
+    # ---------- 三、排放量级 ----------
+    em = _emission_val(raw)
+    if em is not None:
+        L.append("【三、排放量级】")
+        L.append(f"emission 份额（原始值）：{em:,.0f} rao")
+        total_em = res.get("total_emission") or 0
+        if total_em > 0:
+            L.append(f"全网 emission 总和：{total_em:,.0f} rao")
+            # 该子网每个百分点的份额相当于多少 rao
+            L.append(f"每 1% 占比 ≈ {total_em / 100.0:,.0f} rao 份额")
+        L.append("说明：emission 是链上 emission 分配权重（rao），不是直接可读的 α 数量；")
+        L.append("　　　它决定该子网在全网区块奖励中能分到多少，占比见第一部分。")
+        L.append("")
+
+    # ---------- 四、子网状态 ----------
+    if raw:
+        L.append("【四、子网状态】")
+        ak = raw.get("active_keys")
+        am = raw.get("active_miners")
+        av = raw.get("active_validators")
+        if ak is not None:
+            L.append(f"活跃密钥：{ak} 个（矿工 {am if am is not None else '—'} ｜ 验证者 {av if av is not None else '—'}）")
+        reg_cost = _rao_to_tao_alpha(raw.get("neuron_registration_cost"))
+        if reg_cost is not None:
+            L.append(f"神经元注册成本：{reg_cost:,.6f} τ")
+        rts = (raw.get("registration_timestamp") or "")[:10]
+        if rts:
+            L.append(f"注册时间：{rts}")
+        bne = raw.get("blocks_until_next_epoch")
+        if bne is not None:
+            try:
+                mins = int(float(bne)) * 12 / 60.0
+                if int(float(bne)) >= 0:
+                    L.append(f"距下次 epoch：{bne} 块（约 {mins:.0f} 分钟）")
+            except (TypeError, ValueError):
+                pass
+        bna = raw.get("blocks_until_next_adjustment")
+        if bna is not None:
+            try:
+                v = int(float(bna))
+                if v >= 0:
+                    L.append(f"距下次排放权重调整：{v} 块")
+                else:
+                    L.append("排放权重调整：已到期（负数表示调整点已过、等待触发）")
+            except (TypeError, ValueError):
+                pass
+        L.append("")
+
+    # ---------- 开关说明 ----------
     if x.get("flag") is False:
         L.append("- 排放关的含义：链上把 alpha_in/tao_in/excess_tao 的买入视为 0，pool 侧 emission 不计入")
     if x.get("flag") is None:
@@ -249,6 +400,7 @@ def format_one_report(res, sn, now=None):
             L.append("- 排放开关端点限流未获取，此处显示「未记录」；不等于关闭")
         else:
             L.append("- 排放「未记录」：该区块未存此开关，不等于关闭")
+    L.append("⚠️ 本报告为链上快照，随区块变化；不构成投资建议。")
     return "\n".join(L)
 
 

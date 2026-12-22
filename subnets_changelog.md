@@ -185,3 +185,143 @@
 - 新增：SN132 kitani
 - 新增：SN133 signet
 - 新增：SN134 Unknown
+
+## 2026-12-14
+- 业务变更：SN51 lium.io
+- 业务变更：SN64 Chutes
+- 业务变更：SN4 Targon
+- 业务变更：SN8 Vanta
+- 业务变更：SN53 engy
+- 业务变更：SN120 Affine
+- 业务变更：SN44 Score
+- 业务变更：SN9 iota
+- 业务变更：SN28 SayGM
+- 业务变更：SN3 Teutonic
+- 业务变更：SN110 Green Compute
+- 业务变更：SN75 Hippius
+- 业务变更：SN68 NOVA
+- 业务变更：SN56 Gradients
+- 业务变更：SN34 Yugos
+- 业务变更：SN93 Bitcast
+- 业务变更：SN5 Hone
+- 业务变更：SN24 ms.computer
+- 业务变更：SN107 Minos
+- 业务变更：SN39 Kokoah
+- 业务变更：SN114 bitts.io
+- 业务变更：SN48 Quantum Compute
+- 业务变更：SN11 TrajectoryRL
+- 业务变更：SN14 Cacheon
+- 业务变更：SN95 Actual
+- 业务变更：SN19 blockmachine
+- 业务变更：SN62 Ridges
+- 业务变更：SN41 Almanac
+- 业务变更：SN17 404—GEN
+- 业务变更：SN80 OpenRoboto
+- 业务变更：SN50 Synth
+- 业务变更：SN15 ORO
+- 业务变更：SN74 Gittensor
+- 业务变更：SN1 Apex
+- 业务变更：SN112 THOR
+- 业务变更：SN61 RedTeam
+- 业务变更：SN77 Liquidity
+- 业务变更：SN83 CliqueAI
+- 业务变更：SN81 Reliquary
+- 业务变更：SN23 Trishool
+- 业务变更：SN12 Horde
+- 业务变更：SN97 Ingot
+- 业务变更：SN104 TAOstatus
+- 业务变更：SN13 Data Universe
+- 业务变更：SN54 Yanez
+- 业务变更：SN63 Enigma
+- 业务变更：SN10 Pareton
+- 改名：SN33 SN33（旧名：ReadyAI）
+- 业务变更：SN30 Endure Network
+- 业务变更：SN85 Vidaio
+- 业务变更：SN25 UR
+- 业务变更：SN2 DaniLabs
+- 业务变更：SN18 Zeus
+- 业务变更：SN79 MVTRX
+- 业务变更：SN111 Claims
+- 业务变更：SN32 ItsAI
+- 业务变更：SN22 Desearch
+- 业务变更：SN117 everyframe.studio
+- 业务变更：SN90 KubeTEE
+- 业务变更：SN92 REAX
+- 业务变更：SN89 InfiniteQuant
+- 业务变更：SN128 ByteLeap
+- 业务变更：SN88 Investing
+- 业务变更：SN21 AdTAO
+- 业务变更：SN58 Attune
+- 业务变更：SN37 Aurelius
+- 业务变更：SN66 conjectures
+- 业务变更：SN6 Numinous
+- 业务变更：SN29 hoτfloaτ
+- 业务变更：SN42 CADmind
+- 业务变更：SN46 Instant
+- 业务变更：SN60 Bitsec.ai
+- 业务变更：SN121 sundae_bar
+- 业务变更：SN116 Carbon
+- 业务变更：SN38 ChronoLLM
+- 业务变更：SN71 Leadpoet
+- 业务变更：SN105 Beam
+- 业务变更：SN27 Komms
+- 业务变更：SN101 Tag101
+- 业务变更：SN45 AlphaRidge.ai
+- 业务变更：SN73 Elenost
+- 业务变更：SN72 coldev
+- 改名：SN118 HeyDitto（旧名：Ditto）
+- 业务变更：SN118 HeyDitto
+- 业务变更：SN35 TTedu
+- 业务变更：SN20 Witness
+- 业务变更：SN65 True Performance Network
+- 业务变更：SN106 Nodexo
+- 业务变更：SN69 Herald
+- 业务变更：SN55 NIOME
+- 业务变更：SN94 Cathedral
+- 业务变更：SN31 rec4ll
+- 业务变更：SN127 Zils
+- 业务变更：SN123 MANTIS
+- 业务变更：SN125 Refinery
+- 业务变更：SN98 NeverPlayAlone
+- 业务变更：SN126 Attelier
+- 业务变更：SN102 ConnitoAI
+- 业务变更：SN67 Harnyx
+- 业务变更：SN100 Cortex
+- 业务变更：SN91 cascade
+- 业务变更：SN115 MoirAI
+- 业务变更：SN87 Provenonce
+- 业务变更：SN119 CapabilityForge Next
+- 业务变更：SN26 Pocket
+- 业务变更：SN36 Weir
+- 业务变更：SN113 Elo
+- 业务变更：SN99 Axonry
+- 业务变更：SN49 Nepher Robotics
+- 业务变更：SN86 OnSale
+- 业务变更：SN122 CookingTAO
+- 业务变更：SN96 Verathos
+- 新增：SN135 Layer 1
+- 业务变更：SN84 Soren
+- 业务变更：SN40 Ralph
+- 业务变更：SN76 Ormas
+- 改名：SN130 Atlas（旧名：Unknown）
+- 业务变更：SN132 kitani
+- 业务变更：SN131 Unidroid
+- 业务变更：SN129 Microtensor
+- 业务变更：SN108 ChipForge
+- 业务变更：SN70 Fugal
+- 业务变更：SN133 signet
+- 业务变更：SN103 Terza Inference
+- 业务变更：SN7 Tensorader
+- 新增：SN136 Unknown
+- 业务变更：SN57 Roa
+- 业务变更：SN78 Sentinel
+- 新增：SN138 Unknown
+- 新增：SN137 Prexon AI
+
+## 2026-12-21
+- 改名：SN86 RacksDock（旧名：OnSale）
+- 新增：SN141 TensorArx
+- 改名：SN136 Livedreams（旧名：Unknown）
+- 新增：SN139 Tisney
+- 改名：SN134 Chain Insights（旧名：Unknown）
+- 新增：SN140 Unknown

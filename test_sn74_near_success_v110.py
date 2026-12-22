@@ -101,11 +101,28 @@ class PushCadenceTest(unittest.TestCase):
         # ETA 无法估算：仍按每小时，不因缺数据而停播
         self.assertEqual(W._push_interval_sec(0.99, None), W.PROGRESS_NORMAL_PUSH_SEC)
 
-    def test_interval_boundary_30min(self):
-        # 恰好 30 分钟 → 进快档
+    def test_interval_boundary_60min(self):
+        # v1.0.8：阈值由 30 分钟放宽到 60 分钟
+        # 恰好 60 分钟 → 进快档
+        self.assertEqual(W._push_interval_sec(0.999, 3600), W.NEAR_SUCCESS_PUSH_SEC)
+        # 60 分零 1 秒 → 仍每小时
+        self.assertEqual(W._push_interval_sec(0.999, 3601), W.PROGRESS_NORMAL_PUSH_SEC)
+        # 旧口径 30 分钟（1800 秒）现在也必须进快档
         self.assertEqual(W._push_interval_sec(0.999, 1800), W.NEAR_SUCCESS_PUSH_SEC)
-        # 30 分零 1 秒 → 仍每小时
-        self.assertEqual(W._push_interval_sec(0.999, 1801), W.PROGRESS_NORMAL_PUSH_SEC)
+
+    def test_delta_trigger(self):
+        # v1.0.8：进度涨幅 >= 0.05 个百分点 → 即使未满时间周期也播报
+        st = {"last_push_ratio": 0.9981}
+        # 涨 0.13 个百分点，且距上次已 55 分钟 → 触发
+        self.assertTrue(W._should_push_by_delta(st, 0.9994, 3300))
+        # 涨幅不足 0.05 个百分点 → 不触发
+        self.assertFalse(W._should_push_by_delta(st, 0.9982, 3300))
+        # 涨幅够但距上次不足 60 秒 → 不触发（防同一波数据连推）
+        self.assertFalse(W._should_push_by_delta(st, 0.9994, 30))
+        # 没有历史基线 → 不触发（首次交给时间节流）
+        self.assertFalse(W._should_push_by_delta({}, 0.9994, 3300))
+        # 基线非数值 → 不触发
+        self.assertFalse(W._should_push_by_delta({"last_push_ratio": None}, 0.9994, 3300))
 
     def test_interval_over_line_stops(self):
         # 已过门槛：进度播报停，交给一次性过线提醒

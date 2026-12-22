@@ -788,6 +788,158 @@ def _chg_short(v):
     return "%+.1f%%" % v
 
 
+def _ntile(pos, n):
+    """把排名位次翻译成人话分位描述。pos 从 1 开始。"""
+    if n <= 0:
+        return "—"
+    frac = pos / float(n)
+    if pos == 1:
+        return "第 1 名（榜首）"
+    if frac <= 0.05:
+        return "前 5%"
+    if frac <= 0.10:
+        return "前 10%"
+    if frac <= 0.25:
+        return "前 25%（靠前）"
+    if frac <= 0.50:
+        return "前 50%（中上）"
+    if frac <= 0.75:
+        return "中下（50%~75%）"
+    return "后 25%"
+
+
+def _rank_of(rows, sn, key):
+    """在已开通子网里按 key（rao 数值）降序求该子网的排名，返回 (pos, n, val, sorted_list)。
+
+    只统计 gamma_enabled 的子网——未开通的花费恒为 0，混进来会把排名虚高。
+    """
+    items = []
+    for d in rows:
+        if not d.get("gamma_enabled"):
+            continue
+        try:
+            nid = int(d.get("netuid"))
+        except (TypeError, ValueError):
+            continue
+        items.append((nid, g_rao(d.get(key))))
+    items.sort(key=lambda x: x[1], reverse=True)
+    n = len(items)
+    pos = None
+    val = 0.0
+    for i, (nid, v) in enumerate(items, 1):
+        if nid == int(sn):
+            pos, val = i, v
+            break
+    return pos, n, val, items
+
+
+def cross_section_block(sub_rows, sn, daily=None):
+    """单子网横向对比：排名 + 分位 + 与头部/中位数/近邻的倍数关系。
+
+    数据全部来自已取到的 `subnets` 端点（143 行 1 页），**不额外发请求**，
+    因此不受 taostats 限流影响。返回可直接拼进报告的文本行列表。
+    """
+    sn = int(sn)
+    enabled = [d for d in sub_rows if d.get("gamma_enabled")]
+    if not enabled:
+        return ["【四、全网横向对比】", "（当前无已开通 Gamma 的子网，无法对比）", ""]
+    L = ["【四、全网横向对比】（口径：已开通 Gamma 的 %d 个子网，按各项降序）" % len(enabled)]
+
+    def line_for(label, key, fmtfn, unit):
+        pos, n, val, items = _rank_of(sub_rows, sn, key)
+        if not pos:
+            return "· %s：该子网未开通 Gamma，不参与排名" % label
+        s = "· %s：%s %s ｜ 第 %d / %d 名（%s）" % (
+            label, fmtfn(val), unit, pos, n, _ntile(pos, n))
+        # 与榜首 / 中位数对比（只在自身 >0 时有意义）
+        top = items[0][1] if items else 0.0
+        mid = items[n // 2][1] if n else 0.0
+        if val > 0 and top > 0:
+            s += "\n    占榜首（SN%d %s）的 %.1f%%" % (
+                items[0][0], fmtfn(top), val / top * 100.0)
+        elif val <= 0:
+            s += "\n    该子网此项为 0，无法与头部比较"
+        if val > 0 and mid > 0:
+            s += "；是全网中位数（%s）的 %.1f 倍" % (fmtfn(mid), val / mid)
+        # 近邻：排在前一名与后一名的差距
+        if pos > 1 and pos - 2 < n:
+            prev_v = items[pos - 2][1]
+            if prev_v > 0:
+                s += "\n    距前一名 SN%d（%s）差 %s" % (
+                    items[pos - 2][0], fmtfn(prev_v), fmtfn(prev_v - val))
+        if pos < n:
+            nxt_v = items[pos][1]
+            s += "；领先后一名 SN%d（%s）%s" % (items[pos][0], fmtfn(nxt_v), fmtfn(val - nxt_v))
+        return s
+
+    L.append(line_for("累计花费", "gamma_spent", lambda v: "%.2f" % v, "Γ"))
+    L.append(line_for("累计铸造", "gamma_minted", lambda v: "%.2f" % v, "Γ"))
+    L.append(line_for("未花余额", "gamma_outstanding", lambda v: "%.2f" % v, "Γ"))
+
+    # 花费强度：花费/铸造，衡量信用被用掉的程度（不是规模）
+    pos, n, val, items = _rank_of(sub_rows, sn, "gamma_spent")
+    me = next((d for d in enabled if int(d.get("netuid")) == sn), None)
+    if me:
+        mi = g_rao(me.get("gamma_minted"))
+        sp = g_rao(me.get("gamma_spent"))
+        if mi > 0:
+            ratio = sp / mi * 100.0
+            # 全网同样算一遍用于对比
+            ratios = []
+            for d in enabled:
+                m2 = g_rao(d.get("gamma_minted"))
+                if m2 > 0:
+                    ratios.append((int(d.get("netuid")), g_rao(d.get("gamma_spent")) / m2 * 100.0))
+            ratios.sort(key=lambda x: x[1], reverse=True)
+            rpos = next((i for i, (nid, _) in enumerate(ratios, 1) if nid == sn), None)
+            med = ratios[len(ratios) // 2][1] if ratios else 0.0
+            s = "· 资金使用率（花费/铸造）：%.1f%%" % ratio
+            if rpos:
+                s += " ｜ 第 %d / %d 名（%s）" % (rpos, len(ratios), _ntile(rpos, len(ratios)))
+            if med > 0:
+                s += "\n    全网中位数 %.1f%%；本子网%s中位水平" % (
+                    med, "高于" if ratio > med else "低于")
+            L.append(s)
+
+    # 收入结构分位（有每日数据时才有意义，此处只给规模参照）
+    if daily:
+        ks = sorted(daily.keys(), reverse=True)
+        recent = ks[:7]
+        if recent:
+            tot = sum(daily[k]["income"] for k in recent)
+            # 剔除单笔大额，否则批量结算会把日均拉到失真（SN53 12-19 有 115,286 Γ）
+            norm_tot = 0.0
+            for k in recent:
+                c = daily[k]
+                bm = sum(b[0] for b in c.get("big") or [] if b[1] in _INCOME_TYPES)
+                norm_tot += max(c["income"] - bm, 0.0)
+            s = "· 近 %d 日收入合计：%.2f Γ（日均 %.2f Γ）" % (
+                len(recent), tot, tot / len(recent))
+            if abs(tot - norm_tot) > 0.01:
+                s += "\n    剔除单笔 ≥1,000 Γ 大额后：%.2f Γ（日均 %.2f Γ）——这才是日常业务量" % (
+                    norm_tot, norm_tot / len(recent))
+                s += "\n    受单笔 %.2f Γ 批量结算影响，含大额口径会严重高估（见第二节告警）" % (tot - norm_tot)
+            s += "\n    此为本子网流水实算，非全网分位数据"
+            L.append(s)
+
+    # 余额沉淀：挖了但没花掉的钱，反映「开通了却没人用」
+    me2 = next((d for d in enabled if int(d.get("netuid")) == sn), None)
+    if me2:
+        mi2 = g_rao(me2.get("gamma_minted"))
+        sp2 = g_rao(me2.get("gamma_spent"))
+        if mi2 > 0 and sp2 <= 0:
+            L.append("· ⚠️ 余额沉淀：本子网铸造了 %.2f Γ 但**一笔都没花过**——开通了 Gamma "
+                     "却没有实际服务消费，属于纯挂账状态" % mi2)
+
+    n_names = len(enabled)
+    L.append("")
+    L.append("说明：排名仅在有收入/支出的 %d 个已开通子网内比较，未开通子网（花费恒 0）不计入，"
+             "否则排名会虚高。天数不同、开通时间不同都会影响累计值，横向对比只看量级位置，"
+             "不能直接等同于经营能力。" % n_names)
+    L.append("")
+    return L
+
+
 def report_detail(cfg, sn, log=None, now=None, days=7):
     """单子网 Gamma 收支明细：累计 + 每日收支 + 日环比。
 
@@ -928,10 +1080,13 @@ def report_detail(cfg, sn, log=None, now=None, days=7):
                     lines.append("        它会把环比百分比放大到失真，常态口径更能反映真实趋势。")
     lines.append("")
 
+    # ---------- 四、全网横向对比 ----------
+    lines.extend(cross_section_block(rows, sn, daily=daily))
+
     # ---------- 三、最近流水 ----------
     mine = [a for a in acts if str(a.get("netuid")) == str(sn)]
     mine.sort(key=lambda x: str(x.get("timestamp") or ""), reverse=True)
-    lines.append("【三、最近流水（本子网，最多 10 条）】")
+    lines.append("【五、最近流水（本子网，最多 10 条）】")
     if not mine:
         lines.append("（近期无流水记录）")
     for a in mine[:10]:

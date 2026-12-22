@@ -119,13 +119,57 @@ ck(big["2026-12-19"]["big"][0][0] >= big["2026-12-19"]["big"][-1][0],
    "大额按金额降序")
 
 # ---------------------------------------------------------------- E. 报告结构
-import pipeline as _P
-cfg = _P.load_config()
-r = G.report_detail.__wrapped__ if hasattr(G.report_detail, "__wrapped__") else None
-# 不触网：直接验证文案契约（用构造 daily 走渲染路径不可行，故只验常量与标题函数）
 ck(G._INCOME_TYPES == ("mint", "emission_mint", "deposit_credit"),
    "收入类型含 mint 与 emission_mint")
 ck(G._SPEND_TYPES == ("spend",), "支出类型仅 spend")
+
+
+# ---------------------------------------------------------------- F. 横向对比
+def srow(sn, minted, spent, outstanding=0.0, enabled=True):
+    return {"netuid": sn, "gamma_enabled": enabled,
+            "gamma_minted": rao(minted), "gamma_spent": rao(spent),
+            "gamma_outstanding": rao(outstanding)}
+
+
+subs = [
+    srow(51, 300.0, 250.0, 50.0),    # 花费第 1
+    srow(53, 120.0, 119.0, 1.0),     # 花费第 2
+    srow(64, 100.0, 99.0, 1.0),      # 花费第 3
+    srow(7, 900.0, 0.0, 900.0, enabled=False),   # 未开通：必须被排除
+    srow(135, 57.0, 0.0, 57.0),      # 开通但一分没花
+]
+
+pos, n, val, items = G._rank_of(subs, 53, "gamma_spent")
+ck(n == 4, "排名只在已开通子网内（未开通的 SN7 被排除）")
+ck(pos == 2, "SN53 累计花费第 2 名")
+ck(abs(val - 119.0) < 1e-6, "排名取值正确")
+ck(items[0][0] == 51, "榜首是 SN51")
+
+pos9, _, _, _ = G._rank_of(subs, 999, "gamma_spent")
+ck(pos9 is None, "不存在的子网返回 pos=None 而不是 0 或 n")
+
+ck(G._ntile(1, 42) == "第 1 名（榜首）", "分位-榜首")
+ck(G._ntile(2, 42) == "前 5%", "分位-前5%")
+ck(G._ntile(4, 42) == "前 10%", "分位-前10%")
+ck(G._ntile(10, 42) == "前 25%（靠前）", "分位-前25%")
+ck(G._ntile(21, 42) == "前 50%（中上）", "分位-前50%")
+ck(G._ntile(30, 42) == "中下（50%~75%）", "分位-中下")
+ck(G._ntile(40, 42) == "后 25%", "分位-后25%")
+ck(G._ntile(1, 0) == "—", "分位-空集不除零")
+
+blk = "\n".join(G.cross_section_block(subs, 53))
+ck("第 2 / 4 名" in blk, "对比块含排名")
+ck("占榜首（SN51" in blk, "对比块含占榜首比例")
+ck("距前一名 SN51" in blk, "对比块含与前一名差距")
+ck("领先后一名 SN64" in blk, "对比块含与后一名差距")
+ck("未开通子网" in blk, "对比块说明排除未开通子网")
+
+# 一分没花的子网要给出「余额沉淀」告警
+blk135 = "\n".join(G.cross_section_block(subs, 135))
+ck("一笔都没花过" in blk135, "开通但零花费 → 余额沉淀告警")
+
+# 空集不炸
+ck("无法对比" in "\n".join(G.cross_section_block([], 53)), "无开通子网时降级不报错")
 
 
 print("=" * 50)

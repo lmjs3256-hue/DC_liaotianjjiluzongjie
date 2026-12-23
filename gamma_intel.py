@@ -87,6 +87,11 @@ def _api_get(cfg, path, params=None, log=None, _fast=False):
     key = keys[0]
     last = None
     for i in range(attempts):
+        # 已判定限流窗口打满：立刻失败，把决策权交回上层（它有自己的退避/熔断），
+        # 否则每种调用都在底层硬撑 8 次，同一段限流被反复等待几十遍。
+        if TK.cooling():
+            raise RuntimeError("taostats %s 被限流（冷却期内，未发起请求）：%s"
+                               % (path, last or "HTTP 429"))
         # 每次真实发起前都过一遍节流：重试也算请求，不能只限首轮。
         TK.throttle()
         req = urllib.request.Request(url, headers={
@@ -99,9 +104,12 @@ def _api_get(cfg, path, params=None, log=None, _fast=False):
             obj = json.loads(raw.decode("utf-8"))
             if not isinstance(obj, dict):
                 raise RuntimeError("taostats 接口返回格式异常")
+            TK.note_ok()
             return obj
         except urllib.error.HTTPError as e:
             last = e
+            if e.code == 429:
+                TK.note_fail()
             if e.code in (401, 403):
                 # 该 key 失效：还有别的 key 就换一把继续，全挂了才抛错
                 nxt = TK.next_key(cfg, key)
@@ -160,8 +168,8 @@ def _api_all(cfg, path, params=None, log=None):
         p = dict(params or {})
         p["page"] = page
         p["limit"] = _PAGE
-        # v1.0.10：翻页过程中偶发单页 429，重试 1 次再放弃（不整体 raise），
-        # 避免单页抖动导致整份报告失败；仍失败则返回已取到的部分行。
+        # v1.0.10：翻页途中失败重试 1 次；仍失败则**抛错**，由调用方决定降级。
+        # v1.0.11：受限流熔断时不再白等 1.5s 重试——冷却期内再试必然还是 429。
         obj = None
         for _try in range(2):
             try:
@@ -169,12 +177,20 @@ def _api_all(cfg, path, params=None, log=None):
                 break
             except Exception as e:
                 if _try == 0:
+                    if TK.cooling():
+                        raise RuntimeError("taostats %s 第 %d 页取数失败（限流冷却中）：%s"
+                                           % (path, page, str(e)[:160]))
                     _log(log, "taostats %s 第 %d 页失败，1.5s 后重试：%s"
                          % (path, page, str(e)[:100]))
                     time.sleep(1.5)
                 else:
                     _log(log, "taostats %s 第 %d 页放弃（已取 %d 行）：%s"
                          % (path, page, len(rows), str(e)[:100]))
+                    # v1.0.10：翻页途中失败**不再静默 break 后当成功返回**。
+                    # 旧行为会返回残缺行集但调用方无从得知，等于把「限流」伪装成
+                    # 「数据就这么点」；抛出后由调用方显式决定降级（缓存/标注）。
+                    raise RuntimeError("taostats %s 第 %d 页取数失败：%s"
+                                       % (path, page, str(e)[:160]))
         if obj is None:
             break
         data = obj.get("data") or []

@@ -61,6 +61,47 @@ def throttle(multiplier=1.0):
         return max(0.0, wait)
 
 
+# 限流熔断（v1.0.2，2026-12-23）
+# 背景：taostats 429 是**按窗口**计的，一旦窗口被打满，接下来几十秒内怎么重试都是 429。
+# 而每个 `_api_get` 自带 8 次重试、每次 1.5s，并发 3 路翻页时相当于把同一条限流
+# 待了 24 次——实测 /锁仓 4 出现「连续 8 次请求失败」刷屏 100 多行、白等 3 分钟。
+# 这里记一个进程级连续失败计数：连续 N 次失败即判定「窗口已满」，其余请求**立即失败**，
+# 让上层自己的重试与退避逻辑去处理，而不是在底层死磕。任一请求成功即清零。
+_COOL = {"streak": 0, "until": 0.0}
+COOL_STREAK = 8                  # 连续失败多少次判定限流窗口已满
+COOL_SEC = 20.0                  # 判定后冷却多少秒（期间新请求直接快速失败）
+
+
+def note_fail():
+    """记录一次底层请求失败；返回是否已判定进入冷却期。"""
+    with _LOCK:
+        _COOL["streak"] += 1
+        if _COOL["streak"] >= COOL_STREAK:
+            _COOL["until"] = time.monotonic() + COOL_SEC
+            return True
+        return False
+
+
+def note_ok():
+    """任一请求成功即视为窗口恢复，清零计数与冷却。"""
+    with _LOCK:
+        _COOL["streak"] = 0
+        _COOL["until"] = 0.0
+
+
+def cooling():
+    """当前是否处于限流冷却期。"""
+    with _LOCK:
+        return time.monotonic() < _COOL["until"]
+
+
+def reset_cool():
+    """清空熔断状态（测试用）。"""
+    with _LOCK:
+        _COOL["streak"] = 0
+        _COOL["until"] = 0.0
+
+
 def key_list(cfg):
     """从 cfg 提取去重后的 key 列表（保持顺序，列表字段优先）。"""
     out = []

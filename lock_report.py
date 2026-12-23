@@ -233,6 +233,13 @@ def _lb_scan(cfg, sn, target, total_items=0, log=None):
     # range 在进入循环时就把终点固化了，会导致只扫 1 页（静默漏算）。
     start = 1
     while start <= pages:
+        # 限流窗口已打满：继续翻只会把同一段 429 再等几十遍，直接收手。
+        if TK.cooling():
+            broken = "taostats 限流（冷却中，已提前停止）"
+            if log:
+                log("锁仓比例：taostats 限流中，停止扫描（已翻 %d 页，后续 %d 页未取）"
+                    % (res["pages"], max(0, pages - res["pages"])))
+            break
         batch = list(range(start, min(start + chunk, pages + 1)))
         start = batch[-1] + 1
         try:
@@ -282,6 +289,8 @@ def _lb_scan(cfg, sn, target, total_items=0, log=None):
     res["ok"] = (failed == 0)
     if failed:
         res["err"] = ("%s（共 %d 页失败）" % (broken, failed)) if broken else "%d 页取数失败" % failed
+    elif broken:
+        res["err"] = broken
     if log:
         log("锁仓比例：扫描 %s 页 / 命中 %s 行 / 覆盖 %s/%s 行%s"
             % (res["pages"], res["rows"], res["scanned"], res["total"] or "?",
@@ -756,6 +765,19 @@ def format_report(d):
     lines = []
     lines.append(f"🔒 SN{sn}{nm} 锁仓明细 · {_fmt_time(d['snap_at'])}（区块 {d['block']}）")
     lines.append("")
+    # 降级提示（v1.30.83）：限流导致比例/排名缺失时，必须在标题下方就挑明，
+    # 否则一份「主体完整、关键结论缺失」的报告很容易被当成完读。
+    degraded = []
+    _r = d.get("owner_ratio") or {}
+    if _r and _r.get("ratio") is None and _r.get("note"):
+        degraded.append("owner 锁仓比例未获取")
+    _k = d.get("owner_rank") or {}
+    if _k and _k.get("note"):
+        degraded.append("全网排名未获取")
+    if degraded:
+        lines.append("⚠️ 本次报告不完整：%s（taostats 限流），相关段落只说明缺什么，未做推算。"
+                     % "、".join(degraded))
+        lines.append("")
     lines.append(f"锁定行数：{len(d['rows'])} 行（第三方 {len(third)} 行 / owner 侧 {len(owner_rows)} 行）")
 
     if not d["rows"]:

@@ -64,6 +64,7 @@ from concurrent.futures import ThreadPoolExecutor
 import challenge_intel as C
 import gamma_intel as G
 import pipeline as P
+import taostats_keys as TK
 
 _TZ8 = datetime.timezone(datetime.timedelta(hours=8))
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -80,6 +81,8 @@ _LB_PAGE = 200                   # 实测单页上限 200（传 500 也只回 20
 _LB_WORKERS = 3                  # 并发翻页数；实测 3 路下 9/10 页首轮成功
 _LB_MAX_PAGES = 250              # 硬上限（200×250=5 万行），防失控
 _LB_PAGE_GAP_SEC = 0.5           # 同一批内每页随机错开 0~0.5s，降低撞限流概率
+_LB_SCAN_FAIL_RATIO = 0.4        # 连续失败页占比超此值即熔断（v1.30.81，见 _lb_scan）
+_LB_SCAN_FAIL_MIN = 4            # 熔断最少要连续失败多少页，避免偶发两页就放弃
 
 
 def _name(sn):
@@ -163,13 +166,19 @@ def _lb_page(cfg, sn, page, log=None):
 
 
 def _lb_holder(cfg, sn, coldkey, log=None):
-    """直达查询「该 coldkey 在该子网」的持仓行（服务端精确过滤，1 次请求）。"""
+    """直达查询「该 coldkey 在该子网」的持仓行（服务端精确过滤，1 次请求）。
+
+    v1.30.81：这里改用**耐性重试**（默认 2/4/8/16s 退避，最多 4 次）。
+    旧版用 `_fast=True`（8×1.5s），一旦撞上限流窗口 12 秒就放弃，然后退化
+    成整表扫描——SN4 实测退化成 37 页扫描、17 页失败，比例根本不可用。
+    直达只要 1 次成功即可，值得等；整表扫描才需要快进快出。
+    """
     if not coldkey:
         return None
     try:
         obj = G._api_get(cfg, _LB_PATH,
                          {"coldkey": coldkey, "netuid": sn, "limit": _LB_PAGE, "page": 1},
-                         log, _fast=True)
+                         log)
     except Exception as e:
         if log:
             log("锁仓比例：直达查询持仓失败（%s）" % str(e)[:120])
@@ -217,6 +226,8 @@ def _lb_scan(cfg, sn, target, total_items=0, log=None):
             res["rows"] += 1
 
     failed = 0
+    streak = 0                       # 连续失败页数：用来判断是不是整段限流
+    broken = ""                      # 熔断原因
     chunk = _LB_WORKERS * 2
     # 必须用 while 而不是 range：total 是在第一页回来后才确定的，
     # range 在进入循环时就把终点固化了，会导致只扫 1 页（静默漏算）。
@@ -226,7 +237,10 @@ def _lb_scan(cfg, sn, target, total_items=0, log=None):
         start = batch[-1] + 1
         try:
             with ThreadPoolExecutor(max_workers=_LB_WORKERS) as ex:
-                objs = list(ex.map(lambda p: _lb_page(cfg, sn, p, log), batch))
+                # 并发 N 路时把节流间隔放大 N 倍：总吞吐仍等于单 key 的匀速上限，
+                # 否则三路同时排队后再同时发送，等于把间隔压缩成 1/3。
+                objs = list(ex.map(lambda p: (TK.throttle(_LB_WORKERS),
+                                             _lb_page(cfg, sn, p, log))[1], batch))
         except Exception as e:                      # 线程池本身异常也不能拖垮整份报告
             if log:
                 log("锁仓比例：翻页线程异常（%s）" % str(e)[:120])
@@ -235,10 +249,12 @@ def _lb_scan(cfg, sn, target, total_items=0, log=None):
             res["pages"] += 1
             if obj is None:
                 failed += 1
+                streak += 1
                 continue
             rows = obj.get("data") or []
             res["scanned"] += len(rows)
             _accum(rows)
+            streak = 0
             # 首轮从响应里补 total：调用方没传 total 时，若不补就只会翻 1 页，
             # 静默漏掉后面十几万行（分子偏小、比例偏低），比报错更危险。
             if not res["total"]:
@@ -252,9 +268,18 @@ def _lb_scan(cfg, sn, target, total_items=0, log=None):
             if not rows:                            # 空页 = 已到末尾
                 pages = min(pages, p)
                 break
+        # 熔断（v1.30.81）：连续失败过多说明整段都在限流窗口里，继续翻只会
+        # 白等几十秒再给出一个覆盖率 55% 的假数字。宁可尽早收手，明确告知不完整。
+        if streak >= _LB_SCAN_FAIL_MIN and (res["pages"] and
+                                            streak / float(res["pages"]) >= _LB_SCAN_FAIL_RATIO):
+            broken = "连续 %d 页限流" % streak
+            if log:
+                log("锁仓比例：连续 %d 页取数失败，停止扫描（剩余 %d 页未取）"
+                    % (streak, max(0, pages - res["pages"])))
+            break
     res["ok"] = (failed == 0)
     if failed:
-        res["err"] = "%d 页取数失败" % failed
+        res["err"] = ("%s（共 %d 页失败）" % (broken, failed)) if broken else "%d 页取数失败" % failed
     if log:
         log("锁仓比例：扫描 %s 页 / 命中 %s 行 / 覆盖 %s/%s 行%s"
             % (res["pages"], res["rows"], res["scanned"], res["total"] or "?",

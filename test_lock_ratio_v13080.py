@@ -75,6 +75,18 @@ def _patch(api):
     LR.G._api_get = api
 
 
+# 节流只在真实网络下有意义；单测里必须关掉，否则 23 条用例要白等半分钟。
+_ORIG_GAP = LR.TK.min_gap()
+
+
+def setUpModule():
+    LR.TK.set_min_gap(0)
+
+
+def tearDownModule():
+    LR.TK.set_min_gap(_ORIG_GAP)
+
+
 class TestRatioCalc(unittest.TestCase):
     def setUp(self):
         self._orig = LR.G._api_get
@@ -176,6 +188,28 @@ class TestRatioCalc(unittest.TestCase):
         self.assertIsNone(r["ratio"])
         self.assertIn("取数失败", r["note"])
         self.assertIn("限流", r["note"])
+
+    def test_scan_breaker_stops_on_mass_rate_limit(self):
+        """整段限流时熔断（v1.30.81）：不该把 37 页全翻一遍再给个覆盖率 55% 的数。"""
+        api = _FakeAPI(holder=None, pages={
+            1: _page([_lb_row(OWNER_CK, 80_000)], total=7400),   # 37 页
+        }, fail_pages=set(range(2, 40)))
+        _patch(api)
+        res = LR._lb_scan({}, 4, OWNER_CK, 0)
+        self.assertFalse(res["ok"])
+        self.assertLessEqual(res["pages"], 12, "连续失败应尽早熔断，实际翻了 %s 页" % res["pages"])
+        self.assertIn("连续", res["err"])
+
+    def test_scan_no_breaker_when_failures_sparse(self):
+        """零星失败不熔断：还要把剩余页扫完（否则覆盖率被人为压低）。"""
+        pages = {p: _page([_lb_row(OTHER_CK, 100)], total=2000) for p in range(1, 11)}
+        pages[2] = _page([_lb_row(OWNER_CK, 80_000)], total=2000, page=2)
+        api = _FakeAPI(holder=None, pages=pages, fail_pages={7})
+        _patch(api)
+        res = LR._lb_scan({}, 4, OWNER_CK, 0)
+        self.assertFalse(res["ok"], "有失败页就该标不完整")
+        self.assertEqual(res["pages"], 10, "零星失败不该熔断")
+        self.assertEqual(res["rows"], 1)
 
     def test_holder_absent_no_ratio(self):
         """owner 地址在 leaderboard 查不到 → 不算比例（否则会得出 100% 的反向结论）。"""

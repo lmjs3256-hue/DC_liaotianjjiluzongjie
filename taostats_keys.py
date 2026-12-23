@@ -16,9 +16,49 @@
 只做「顺序轮换」，不做健康探测、不做后台线程——保持零依赖、可单测。
 """
 import threading
+import time
 
 _LOCK = threading.Lock()
 _CURSOR = {"i": 0}
+
+# 进程级最小请求间隔（v1.0.1）
+# 背景（2026-12-23）：taostats 对**单位时间请求数**限流。此前各模块（gamma /
+# challenge / lock_report）都各自 fire-and-forget，指纹爬虫式地打，1 把 key
+# 十几秒内就能把窗口打满，随后整段请求全 429——/锁仓 4 卡 3 分钟、比例不可用，
+# 就是这么来的。这里做统一节流：所有走 _api_get 的请求串行排队，间隔不小于
+# `min_gap` 秒，把「突发打满」变成「匀速消耗」。多 key 时可按 key 数量自动放宽。
+_MIN_GAP_DEFAULT = 0.35          # 秒；单 key 约 170 req/min，实测限流阈值在其之上
+_GAP = {"v": _MIN_GAP_DEFAULT}
+_GATE_LOCK = threading.Lock()
+_LAST = {"t": 0.0}
+
+
+def min_gap():
+    return _GAP["v"]
+
+
+def set_min_gap(sec):
+    """调整最小请求间隔（秒）；传 0 关闭节流。测试与特殊场景用。"""
+    _GAP["v"] = max(0.0, float(sec or 0))
+
+
+def throttle(multiplier=1.0):
+    """阻塞到距上次请求已过最小间隔；保证同进程内请求匀速。
+
+    `multiplier` 供并发翻页用：并发 N 路时调用方传 N，实际间隔按 N 倍留白，
+    使总吞吐仍不超过单 key 的匀速上限。
+    """
+    gap = _GAP["v"] * max(1.0, float(multiplier or 1.0))
+    if gap <= 0:
+        return 0.0
+    with _GATE_LOCK:
+        now = time.monotonic()
+        wait = _LAST["t"] + gap - now
+        if wait > 0:
+            time.sleep(wait)
+            now = time.monotonic()
+        _LAST["t"] = now
+        return max(0.0, wait)
 
 
 def key_list(cfg):

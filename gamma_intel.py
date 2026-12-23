@@ -72,6 +72,10 @@ def _api_get(cfg, path, params=None, log=None, _fast=False):
     多 key 轮换基本不掉）。配置 `taostats_api_keys` 列表即可启用，
     只配 `taostats_api_key` 时行为与旧版完全一致。401/403 视为该 key 失效，
     若还有别的 key 就切走继续，全部失效才抛错。
+
+    v1.0.9（2026-12-23）：接入进程级节流（`TK.throttle`）。此前所有模块都是
+    fire-and-forget，1 把 key 十几秒就能打满窗口，随后整段全 429——/锁仓 4
+    卡三分钟、比例覆盖率仅 55% 就是这么来的。现在请求匀速消耗而非突发。
     """
     keys = TK.key_list(cfg)
     if not keys:
@@ -83,6 +87,8 @@ def _api_get(cfg, path, params=None, log=None, _fast=False):
     key = keys[0]
     last = None
     for i in range(attempts):
+        # 每次真实发起前都过一遍节流：重试也算请求，不能只限首轮。
+        TK.throttle()
         req = urllib.request.Request(url, headers={
             "Authorization": key,
             "Accept": "application/json",

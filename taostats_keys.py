@@ -15,6 +15,7 @@
 轮换语义：调用方撞到 429 时调用 `next_key()` 取下一把，绕开当前被限的 key。
 只做「顺序轮换」，不做健康探测、不做后台线程——保持零依赖、可单测。
 """
+import collections
 import threading
 import time
 
@@ -27,7 +28,12 @@ _CURSOR = {"i": 0}
 # 十几秒内就能把窗口打满，随后整段请求全 429——/锁仓 4 卡 3 分钟、比例不可用，
 # 就是这么来的。这里做统一节流：所有走 _api_get 的请求串行排队，间隔不小于
 # `min_gap` 秒，把「突发打满」变成「匀速消耗」。多 key 时可按 key 数量自动放宽。
-_MIN_GAP_DEFAULT = 0.35          # 秒；单 key 约 170 req/min，实测限流阈值在其之上
+# v1.30.84 实测修正：0.35s 是**猜的**，偏乐观。实测连续打同一个端点
+# `/v1/alpha/leaderboard`（0.35s 间隔）：第 1~5 次成功，第 6 次就 429，
+# 冷却后重测第 10 次 429 → 真实额度约 **10 次 / 10 秒**，即 ≈1.0~1.1s/次。
+# 低于这个间隔不会更快，只会把额度提前打空、然后连环 429 + 熔断。
+# 取 1.1s 留一点余量；多 key 时按 key 数线性放宽（额度是 per key 的）。
+_MIN_GAP_DEFAULT = 1.1           # 秒；实测约 10 req/10s ≈ 1.0s，留 10% 余量
 _GAP = {"v": _MIN_GAP_DEFAULT}
 _GATE_LOCK = threading.Lock()
 _LAST = {"t": 0.0}
@@ -67,24 +73,40 @@ def throttle(multiplier=1.0):
 # 待了 24 次——实测 /锁仓 4 出现「连续 8 次请求失败」刷屏 100 多行、白等 3 分钟。
 # 这里记一个进程级连续失败计数：连续 N 次失败即判定「窗口已满」，其余请求**立即失败**，
 # 让上层自己的重试与退避逻辑去处理，而不是在底层死磕。任一请求成功即清零。
-_COOL = {"streak": 0, "until": 0.0}
+_COOL = {"streak": 0, "until": 0.0,
+         "recent": collections.deque(maxlen=20)}   # 近期结果，True=失败
 COOL_STREAK = 8                  # 连续失败多少次判定限流窗口已满
 COOL_SEC = 20.0                  # 判定后冷却多少秒（期间新请求直接快速失败）
+COOL_FAIL_RATIO = 0.8            # 且近期窗口内失败占比达到此值才算「窗口已满」
 
 
 def note_fail():
-    """记录一次底层请求失败；返回是否已判定进入冷却期。"""
+    """记录一次底层请求失败；返回是否已判定进入冷却期。
+
+    v1.30.85 修正：「连续 N 次失败」这个判据在**批量场景下会误杀**。
+    实测批量跑 120 个子网时，整体成功率约 80%，但偶发会出现连续 8 次抖动，
+    旧逻辑立刻判定「窗口已满」进 20 秒冷却，上层（`owner_lock_ratio_ranking`）
+    见冷却即整体停手 → 一次误判把**整批任务**干掉，最终 0 个子网可算。
+
+    真正要区分的是「窗口打满」和「偶发抖动」：前者近期几乎全失败，
+    后者成功率仍然很高。所以现在要求**连续失败 AND 近期失败占比高**才熔断。
+    只用连续失败判据，会把「大部分成功」的批量任务误判成「额度耗尽」。
+    """
     with _LOCK:
+        _COOL["recent"].append(True)
         _COOL["streak"] += 1
-        if _COOL["streak"] >= COOL_STREAK:
+        recent = _COOL["recent"]
+        ratio = sum(recent) / float(len(recent))
+        if _COOL["streak"] >= COOL_STREAK and ratio >= COOL_FAIL_RATIO:
             _COOL["until"] = time.monotonic() + COOL_SEC
             return True
         return False
 
 
 def note_ok():
-    """任一请求成功即视为窗口恢复，清零计数与冷却。"""
+    """任一请求成功即视为窗口恢复，清零连续计数与冷却（但保留近期占比样本）。"""
     with _LOCK:
+        _COOL["recent"].append(False)
         _COOL["streak"] = 0
         _COOL["until"] = 0.0
 
@@ -100,6 +122,7 @@ def reset_cool():
     with _LOCK:
         _COOL["streak"] = 0
         _COOL["until"] = 0.0
+        _COOL["recent"].clear()
 
 
 def key_list(cfg):

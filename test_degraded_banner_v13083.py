@@ -45,11 +45,14 @@ def _base_d():
         },
         "owner_rank": {
             "netuid": 4, "me": {"netuid": 4, "name": "Targon", "rank": 6, "of": 120,
+                                "ratio": 0.1899, "total": 963786.0,
+                                "locked": 183019.0, "gov": 183019.0,
+                                "proto": 0.0, "free": 780767.0,
                                 "owner_tao": 8733.63, "owner_alpha": 183019,
                                 "own_rows": 1, "pct": 2.61, "share": 1.0,
                                 "total_tao": 8733.63, "has_third": False, "is_me": True},
             "ranked": [], "count": 120, "total": 120, "contest": 24,
-            "sum_tao": 334918.7, "snap_at": None,
+            "scanned": 120, "failed": 0, "snap_at": None,
         },
     }
 
@@ -70,13 +73,17 @@ class DegradedBannerTest(unittest.TestCase):
         t = _txt(d)
         self.assertIn("本次报告不完整", t)
         self.assertIn("owner 锁仓比例未获取", t)
-        # 不能因为缺比例就编一个数出来
-        self.assertNotIn("÷ owner 全部持仓", t)
+        # 不能因为缺比例就编一个数出来：比例段必须写「未获取」而不是给公式算式。
+        # 注意只看【owner 锁仓比例】段——v1.30.84 的排名段本身会算自锁率，
+        # 那里出现「÷ owner 全部持仓」是正常的，用它判断会误报。
+        seg = t.split("【owner 锁仓比例】")[1].split("【")[0]
+        self.assertIn("未获取", seg)
+        self.assertNotIn("÷ owner 全部持仓", seg)
 
     def test_排名缺失要提示(self):
         d = _base_d()
         d["owner_rank"] = {"netuid": 4, "me": None, "ranked": [], "count": 0,
-                           "total": 0, "contest": 0, "sum_tao": 0.0, "snap_at": None,
+                           "scanned": 0, "failed": 0, "contest": 0, "snap_at": None,
                            "note": "排名取数失败：taostats 限流"}
         t = _txt(d)
         self.assertIn("本次报告不完整", t)
@@ -89,7 +96,7 @@ class DegradedBannerTest(unittest.TestCase):
         d["owner_ratio"] = dict(d["owner_ratio"])
         d["owner_ratio"].update(ratio=None, note="限流")
         d["owner_rank"] = {"netuid": 4, "me": None, "ranked": [], "count": 0,
-                           "total": 0, "contest": 0, "sum_tao": 0.0, "snap_at": None,
+                           "scanned": 0, "failed": 0, "contest": 0, "snap_at": None,
                            "note": "限流"}
         t = _txt(d)
         self.assertEqual(t.count("本次报告不完整"), 1, "只提示一次，不重复刷屏")

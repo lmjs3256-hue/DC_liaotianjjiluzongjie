@@ -42,6 +42,32 @@ def _page(rows, total=0, page=1):
                            "next_page": None}}
 
 
+
+# v1.30.85：排名缓存会落盘，测试必须隔离 cache 目录。
+# 否则 mock 出来的「1 个子网」快照会写进真实 cache/，之后真实查询命中它，
+# 报告变成「第 1 / 1 名」——数据错得毫无痕迹（真实踩过这次）。
+import shutil as _shutil
+import tempfile as _tempfile
+
+_ISO = {"dir": None, "orig": None}
+
+
+def setUpModule():
+    _ISO["dir"] = _tempfile.mkdtemp(prefix="lockcache_")
+    _ISO["orig"] = (LR._rank_cache_path, LR._rank_pos_path)
+    LR._rank_cache_path = lambda cfg: os.path.join(
+        _ISO["dir"], "owner_lock_ratio_rank.json")
+    LR._rank_pos_path = lambda cfg: os.path.join(
+        _ISO["dir"], "owner_lock_positions.json")
+
+
+def tearDownModule():
+    if _ISO["orig"] is not None:
+        LR._rank_cache_path, LR._rank_pos_path = _ISO["orig"]
+    if _ISO["dir"]:
+        _shutil.rmtree(_ISO["dir"], ignore_errors=True)
+
+
 class _FakeAPI:
     """按 (path, params) 回放 fixture，记录每个请求，用于断言「有没有整表扫描」。"""
 
@@ -81,10 +107,20 @@ _ORIG_GAP = LR.TK.min_gap()
 
 def setUpModule():
     LR.TK.set_min_gap(0)
+    _ISO["dir"] = _tempfile.mkdtemp(prefix="lockcache_")
+    _ISO["orig"] = (LR._rank_cache_path, LR._rank_pos_path)
+    LR._rank_cache_path = lambda cfg: os.path.join(
+        _ISO["dir"], "owner_lock_ratio_rank.json")
+    LR._rank_pos_path = lambda cfg: os.path.join(
+        _ISO["dir"], "owner_lock_positions.json")
 
 
 def tearDownModule():
     LR.TK.set_min_gap(_ORIG_GAP)
+    if _ISO["orig"] is not None:
+        LR._rank_cache_path, LR._rank_pos_path = _ISO["orig"]
+    if _ISO["dir"]:
+        _shutil.rmtree(_ISO["dir"], ignore_errors=True)
 
 
 class TestRatioCalc(unittest.TestCase):
@@ -223,13 +259,21 @@ class TestRatioCalc(unittest.TestCase):
 
     def test_scan_no_breaker_when_failures_sparse(self):
         """零星失败不熔断：还要把剩余页扫完（否则覆盖率被人为压低）。"""
-        pages = {p: _page([_lb_row(OTHER_CK, 100)], total=2000) for p in range(1, 11)}
-        pages[2] = _page([_lb_row(OWNER_CK, 80_000)], total=2000, page=2)
-        api = _FakeAPI(holder=None, pages=pages, fail_pages={7})
+        # 页数按 _LB_PAGE 动态算：v1.30.85 把单页上限从 200 改回 100
+        # （200 实测会 400 Bad Request），写死 10 页会让这条用例跟着翻车。
+        import math
+        total_pages = int(math.ceil(2000.0 / LR._LB_PAGE))
+        pages = {p: _page([_lb_row(OTHER_CK, 100)], total=2000)
+                 for p in range(1, total_pages + 1)}
+        owner_page = min(2, total_pages)
+        pages[owner_page] = _page([_lb_row(OWNER_CK, 80_000)], total=2000,
+                                  page=owner_page)
+        fail_page = max(1, total_pages - 3)
+        api = _FakeAPI(holder=None, pages=pages, fail_pages={fail_page})
         _patch(api)
         res = LR._lb_scan({}, 4, OWNER_CK, 0)
         self.assertFalse(res["ok"], "有失败页就该标不完整")
-        self.assertEqual(res["pages"], 10, "零星失败不该熔断")
+        self.assertEqual(res["pages"], total_pages, "零星失败不该熔断")
         self.assertEqual(res["rows"], 1)
 
     def test_holder_absent_no_ratio(self):
@@ -347,9 +391,12 @@ class TestCollectWithRatio(unittest.TestCase):
         self._setup_rows()
         api = _FakeAPI(holder=_lb_row(OWNER_CK, 227298.7))
         _patch(api)
-        d = LR.collect({}, 53, with_ratio=False)
+        # v1.30.84：自锁率排名段本身也要查 leaderboard（每个子网 1 次），
+        # 所以这里必须同时关掉 with_rank，才能断言「没有任何 leaderboard 请求」。
+        # 只关 with_ratio 而留着排名段，请求会来自排名，不是比例，断言会误报。
+        d = LR.collect({}, 53, with_ratio=False, with_rank=False)
         self.assertIsNone(d["owner_ratio"])
-        self.assertEqual(api.calls, [], "with_ratio=False 不应发起 leaderboard 请求")
+        self.assertEqual(api.calls, [], "with_ratio/with_rank 都关掉后不应发起 leaderboard 请求")
 
     def test_ratio_failure_keeps_report_ok(self):
         self._setup_rows()

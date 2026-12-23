@@ -77,12 +77,196 @@ _MAX_ROWS = 40                   # 单子网最多列多少行锁仓（防报告
 
 # ---- owner 锁仓比例（v1.30.80）----
 _LB_PATH = "/v1/alpha/leaderboard"
-_LB_PAGE = 200                   # 实测单页上限 200（传 500 也只回 200）
+# ⚠️ 实测（v1.30.85）：`limit` 传 150/200 会稳定返回 **400 Bad Request**，
+# 不是限流、是参数被拒。文档写「Max: 200」但实际 accept 不了，
+# 之前某次 200 能通应是窗口/参数组合的巧合——不能依赖。
+# 100 只在 429 限流时才失败，是安全上限。改大只会换来 400。
+_LB_PAGE = 100
 _LB_WORKERS = 3                  # 并发翻页数；实测 3 路下 9/10 页首轮成功
 _LB_MAX_PAGES = 250              # 硬上限（200×250=5 万行），防失控
 _LB_PAGE_GAP_SEC = 0.5           # 同一批内每页随机错开 0~0.5s，降低撞限流概率
 _LB_SCAN_FAIL_RATIO = 0.4        # 连续失败页占比超此值即熔断（v1.30.81，见 _lb_scan）
 _LB_SCAN_FAIL_MIN = 4            # 熔断最少要连续失败多少页，避免偶发两页就放弃
+
+# ---- 全网项目方自锁率排名（v1.30.84）----
+# 每个子网 1 次精确查询（coldkey+netuid 服务端过滤，实测只回 1~2 行）。
+#
+# ⚠️ 并发数必须是 1，不能用线程池「提速」。实测教训：4 路并发跑 120 个子网，
+# 12 秒就打满 taostats 的窗口，熔断连锁触发，**只成功 4 个**；
+# 串行匀速虽然慢（约 120 × 0.35s ≈ 45 秒），但通过率接近 100%。
+# taostats 限的是「单位时间请求数」，并发只会把同一份额度抢得更碎，
+# 在这里并发不是优化而是自伤——想提速只能加 key，不能加线程。
+_RANK_WORKERS = 1
+
+# 批量排名的容错上限（v1.30.85）。
+# 实测该端点额度极紧：静默 5 分钟后也只连续通过 5 次（第 6 次即 429），
+# 120 个子网必然要经历多轮「冷却 → 继续」。所以冷却不能当终止信号，
+# 只能当暂停信号。但也不能无限跑：连续 N 轮冷却都没有任何进展，说明
+# 这个时段是真的没额度了，此时应当停手并在报告里写明覆盖了多少。
+_RANK_MAX_WAITS = 6              # 连续多少轮冷却毫无进展则放弃
+_RANK_DEADLINE_SEC = 600.0       # 总时长硬上限（10 分钟），防无人值守时无限跑
+
+# 排名结果缓存：
+# 实测该端点约 1.2s/次、连续 5 次即 429，120 个子网下限就是 120 次请求
+# （已核实：120 个子网的 owner 冷钱包**两两不同**，没有任何合并空间），
+# 实测量级 2~3 分钟，限流时段更长。而自锁率是慢变量（owner 加减仓以天计），
+# 若每次查明细都重跑一轮，既慢又白烧配额。故落盘缓存，默认 6 小时有效。
+_RANK_CACHE_HOURS = 6.0
+
+# 榜单完整性下限：低于此数视为残缺快照，既不落盘也不采用。
+# 必须设这个闸——v1.30.84 踩过：单测里 mock 出的「1 个子网」结果被写进了
+# 真实缓存目录，之后真实查询命中它，全网排名只剩 1 行，名次却是「第 1/1 名」，
+# 看上去完全正常。这是最坏的一类缓存污染：数据错得毫无痕迹。
+# 当前全网常态 100~130 个子网可算，30 是宽松下限（能挡住 mock/异常样本，
+# 又不至于因个别子网取数失败而拒缓存）。
+_RANK_CACHE_MIN_ROWS = 30
+
+# 增量缓存（v1.30.85）：把每个子网的「持仓分母」单独存，与榜单分开。
+# 为什么必须这么做：单 key 下 64 个子网要 2~5 分钟，且失败率随窗口波动
+# 30%~70%——每次从零开始几乎不可能一次凑齐。但**已经算出来的子网是有效的**，
+# 存下来下次只补缺口，几次运行后就能凑齐，且每次只花很少请求。
+_RANK_POS_PATH = "owner_lock_positions.json"
+_RANK_POS_HOURS = 24.0           # 单个子网持仓的有效期（比榜单长：持仓变化慢）
+
+
+def _rank_cache_path(cfg):
+    base = (cfg or {}).get("cache_dir") or os.path.join(HERE, "cache")
+    try:
+        os.makedirs(base, exist_ok=True)
+    except Exception:
+        base = HERE
+    return os.path.join(base, "owner_lock_ratio_rank.json")
+
+
+def _rank_cache_usable(data):
+    """榜单是否足够完整，可作为缓存使用/写入。"""
+    ranked = (data or {}).get("ranked") or []
+    if len(ranked) < _RANK_CACHE_MIN_ROWS:
+        return False
+    if int(data.get("failed") or 0) > max(2, len(ranked) // 10):
+        return False
+    return True
+
+
+def _rank_cache_load(cfg, sn, log=None):
+    """读排名缓存；未命中/过期/结构不符返回 None（由调用方走实时取数）。
+
+    只认**完整**榜单：残缺快照（子网数过少、或失败占比过高）一律不采用，
+    也不会被写入（见 `_rank_cache_usable`）。命中时如实带回缓存年龄。
+    """
+    try:
+        p = _rank_cache_path(cfg)
+        if not os.path.exists(p):
+            return None
+        with open(p, "r", encoding="utf-8") as f:
+            obj = json.load(f)
+        ts = datetime.datetime.fromisoformat(obj["ts"])
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=_TZ8)
+        hours = (datetime.datetime.now(_TZ8) - ts).total_seconds() / 3600.0
+        if hours < 0 or hours > _RANK_CACHE_HOURS:
+            if log:
+                log("自锁率排名缓存已过期（%.1f 小时前），重新取数" % hours)
+            return None
+        data = obj.get("data") or {}
+        if not _rank_cache_usable(data):
+            if log:
+                log("自锁率排名缓存不完整（%d 个子网、失败 %s），不采用"
+                    % (len(data.get("ranked") or []), data.get("failed")))
+            return None
+        ranked = data["ranked"]
+        out = dict(data)
+        out["cached_hours"] = hours
+        out["snap_at"] = obj.get("ts")
+        # me 是按当前查询子网挑出来的，缓存里存全部行，这里重新定位
+        out["me"] = next((x for x in ranked if int(x.get("netuid", -1)) == sn), None)
+        out["netuid"] = sn
+        if log:
+            log("自锁率排名：命中 %.1f 小时前缓存（免去 %d 次请求）" % (hours, len(ranked)))
+        return out
+    except Exception:
+        return None
+
+
+def _rank_cache_save(cfg, data):
+    """成功且完整的榜单才落盘；残缺/异常样本一律不写，避免污染后续几小时。"""
+    try:
+        if not _rank_cache_usable(data):
+            return
+        payload = {"ts": datetime.datetime.now(_TZ8).isoformat(), "data": data}
+        p = _rank_cache_path(cfg)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False)
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
+def _rank_pos_path(cfg):
+    base = (cfg or {}).get("cache_dir") or os.path.join(HERE, "cache")
+    try:
+        os.makedirs(base, exist_ok=True)
+    except Exception:
+        base = HERE
+    return os.path.join(base, _RANK_POS_PATH)
+
+
+def _rank_pos_load(cfg):
+    """读「子网 → owner 持仓」增量缓存。返回 {netuid: (bal, proto, rows, ts_iso)}。
+
+    这一层与榜单缓存是**两个概念**：
+      - 榜单缓存（完整、短效 6h）：命中就整份返回，零请求；
+      - 持仓缓存（逐子网、长效 24h）：用来**只补缺口**，让高失败率的批量
+        取数能分几次凑齐，而不是每次从零开始。
+    """
+    try:
+        p = _rank_pos_path(cfg)
+        if not os.path.exists(p):
+            return {}
+        with open(p, "r", encoding="utf-8") as f:
+            obj = json.load(f)
+        now = datetime.datetime.now(_TZ8)
+        out = {}
+        for k, v in (obj.get("rows") or {}).items():
+            try:
+                ts = datetime.datetime.fromisoformat(v["ts"])
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=_TZ8)
+                if (now - ts).total_seconds() / 3600.0 > _RANK_POS_HOURS:
+                    continue
+                out[int(k)] = (float(v["bal"]), float(v["proto"]),
+                               int(v.get("rows") or 1), v["ts"])
+            except Exception:
+                continue
+        return out
+    except Exception:
+        return {}
+
+
+def _rank_pos_save(cfg, positions):
+    """把本次新取到的子网持仓合并进增量缓存（只增不减，过期自然失效）。"""
+    try:
+        if not positions:
+            return
+        p = _rank_pos_path(cfg)
+        old = {}
+        if os.path.exists(p):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    old = (json.load(f).get("rows") or {})
+            except Exception:
+                old = {}
+        now_iso = datetime.datetime.now(_TZ8).isoformat()
+        for nu, (bal, proto, rows) in positions.items():
+            old[str(int(nu))] = {"bal": float(bal), "proto": float(proto),
+                                 "rows": int(rows), "ts": now_iso}
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"rows": old}, f, ensure_ascii=False)
+        os.replace(tmp, p)
+    except Exception:
+        pass
 
 
 def _name(sn):
@@ -165,30 +349,72 @@ def _lb_page(cfg, sn, page, log=None):
     return obj
 
 
+def _owner_holdings(cfg, sn, coldkey, log=None, once=False):
+    """取 owner 在某子网的**全部** alpha 持仓（该 coldkey 名下所有 hotkey 行之和）。
+
+    口径必须与 `_lb_scan` 一致：按 (coldkey, hotkey) 去重后累加 balance 与
+    locked_alpha，否则「同一 owner 挂多个 hotkey」时持仓被低估、自锁率被高估。
+
+    `once=True`（v1.30.85）：**只尝试 1 次，失败立刻返回 None**，供批量排名用。
+    批量场景和单子网查询的失败代价完全不同：
+      - 单子网（`/锁仓 4`）：这个子网查不到就没结果可交，值得退避等 2/4/8/16s；
+      - 全网排名：120 个子网里坏一个不影响大局，但**若每个都原地重试 4 次**，
+        重试本身会吃掉后面的额度，把「偶发失败」放大成「整段 429 雪崩」。
+        实测正是这样：40 个子网里有 8 个失败，重试等待累计占了大半时间。
+    批量取数的正确做法是**失败即跳、把额度留给后面的子网**，最后统一报告失败数。
+
+    返回 (balance, locked_alpha, rows) 或 None（取数失败/未配置）；失败必须
+    返回 None 而不是 0，否则会被当成「持仓为 0」→ 自锁率 100%，结论正好反掉。
+    """
+    if not coldkey:
+        return None
+    try:
+        if once:
+            # attempts=1：只发一次真实请求。批量场景下这比"重试到底"更快、
+            # 也更不容易把整段额度拖垮（见上面的说明）。
+            obj = G._api_get(cfg, _LB_PATH,
+                             {"coldkey": coldkey, "netuid": sn,
+                              "limit": _LB_PAGE, "page": 1},
+                             log, attempts=1)
+        else:
+            obj = G._api_get(cfg, _LB_PATH,
+                             {"coldkey": coldkey, "netuid": sn,
+                              "limit": _LB_PAGE, "page": 1}, log)
+    except Exception:
+        return None
+    seen = set()
+    bal = locked = 0.0
+    rows = 0
+    for r in (obj.get("data") or []):
+        if (r.get("coldkey") or "").strip() != coldkey:
+            continue
+        if C._num(r.get("netuid")) != sn:
+            continue
+        k = (r.get("coldkey"), r.get("hotkey"), r.get("netuid"))
+        if k in seen:
+            continue
+        seen.add(k)
+        bal += _rao(r.get("balance"))
+        locked += _rao(r.get("locked_alpha"))
+        rows += 1
+    if not rows:
+        return None
+    return (bal, locked, rows)
+
+
 def _lb_holder(cfg, sn, coldkey, log=None):
-    """直达查询「该 coldkey 在该子网」的持仓行（服务端精确过滤，1 次请求）。
+    """直达查询「该 coldkey 在该子网」的持仓（服务端精确过滤，1 次请求）。
 
     v1.30.81：这里改用**耐性重试**（默认 2/4/8/16s 退避，最多 4 次）。
     旧版用 `_fast=True`（8×1.5s），一旦撞上限流窗口 12 秒就放弃，然后退化
     成整表扫描——SN4 实测退化成 37 页扫描、17 页失败，比例根本不可用。
     直达只要 1 次成功即可，值得等；整表扫描才需要快进快出。
+
+    v1.30.84：改为返回**合并后**的 (balance, locked_alpha, rows)，与
+    `_owner_holdings` 共用同一实现。旧版只返回第一行，同一 owner 挂多个
+    hotkey 时持仓被低估、自锁率被高估到 100%。
     """
-    if not coldkey:
-        return None
-    try:
-        obj = G._api_get(cfg, _LB_PATH,
-                         {"coldkey": coldkey, "netuid": sn, "limit": _LB_PAGE, "page": 1},
-                         log)
-    except Exception as e:
-        if log:
-            log("锁仓比例：直达查询持仓失败（%s）" % str(e)[:120])
-        return None
-    # 服务端过滤实测生效（SN53 单查只回 1 行匹配该 coldkey）；
-    # 但仍按字段二次核对，防接口忽略参数时误把榜首当 owner。
-    for r in (obj.get("data") or []):
-        if (r.get("coldkey") or "").strip() == coldkey and C._num(r.get("netuid")) == sn:
-            return r
-    return None
+    return _owner_holdings(cfg, sn, coldkey, log)
 
 
 def _lb_scan(cfg, sn, target, total_items=0, log=None):
@@ -330,12 +556,19 @@ def owner_lock_ratio(cfg, sn, owner_ck, gov_locked, log=None, scan=True):
 
     hit = _lb_holder(cfg, sn, owner_ck, log)
     if hit is not None:
-        out["balance"] = _rao(hit.get("balance"))
-        out["proto"] = _rao(hit.get("locked_alpha"))
-        out["rows"] = 1
+        # v1.30.84：直达命中后**不再退回整表扫描**。coldkey 服务端精确过滤实测
+        # 会返回该地址名下**所有** hotkey 行（SN4 返回 2 行、SN53 返回 1 行），
+        # 合并后即为完整持仓。旧逻辑只取第一行，且拿不到就退扫 37 页，
+        # 既算少（多 hotkey 时持仓被低估）又白烧请求——实测一次失败就拖垮
+        # 后面 119 个子网的排名。
+        bal, proto, rows = hit
+        out["balance"] = bal
+        out["proto"] = proto
+        out["rows"] = rows
         out["src_ok"] = True
         if log:
-            log("锁仓比例：直达查询命中 owner 持仓行（balance %.0f α）" % out["balance"])
+            log("锁仓比例：直达查询命中 owner 持仓（balance %.0f α，%d 行）"
+                % (bal, rows))
     elif not scan:
         out["note"] = "该 coldkey 在 alpha/leaderboard 无持仓记录"
         return out
@@ -514,6 +747,235 @@ def owner_lock_ranking(cfg, sn, log=None):
     return out
 
 
+def owner_lock_ratio_ranking(cfg, sn, log=None):
+    """全网「项目方自锁率」排名（v1.30.84）。
+
+    用户需求：排名要看的是**项目方把自己多少比例的 alpha 锁了**——
+    即 owner 锁仓量 ÷ owner 在该子网的全部 alpha 持仓，
+    而不是锁仓的绝对 TAO 数量（那是 v1.30.82 的口径，比的是体量不是决心）。
+
+    口径：
+      分子 = 治理锁仓 + max(0, 协议锁 − 治理锁)（与 `owner_lock_ratio` 完全同一算式）
+      分母 = 该 owner 在该子网名下**全部** alpha 持仓（`alpha/leaderboard` balance）
+      = `owner_lock_ratio` 的 ratio，只是对全网每个子网各算一次再排序。
+
+    取数成本：每个子网 1 次 `alpha/leaderboard?coldkey=&netuid=`（实测返回 1~2 行），
+    约 `子网数` 次请求，并发 `_RANK_WORKERS` 路。**不能**改成整表扫描——SN4 一个
+    子网就 7229 行 / 145 页，120 个子网全扫是十万级请求。
+    失败的子网**不进榜**（不按 0% 计），并在报告里给出失败数，避免把"没取到"
+    当成"没锁仓"。
+
+    返回 dict；取数彻底失败抛 RuntimeError。
+    """
+    log = log or (lambda s: None)
+    P._CFG = cfg
+
+    # v1.30.84：先看排名缓存。这个函数要逐一查 120 个子网的 owner 持仓，
+    # 而 taostats 该端点约 1.2s/次且 5 次连续就 429，实测量级 2~3 分钟。
+    # 自锁率是慢变量（owner 加减仓以天计），几小时内的快照完全够用，
+    # 不该让用户每查一次明细都等满一轮。缓存由 _RANK_CACHE_HOURS 控制。
+    cached = _rank_cache_load(cfg, sn, log)
+    if cached is not None:
+        return cached
+
+    locks = C._rows(cfg, "/v1/subnets/conviction",
+                    {"order_by": "conviction", "order_dir": "desc"}, log, required=True)
+    mets = C._rows(cfg, "/v1/subnets/metrics", {}, log) or []
+
+    own = {}
+    for m in mets:
+        try:
+            nu = int(m.get("netuid"))
+        except (TypeError, ValueError):
+            continue
+        own[nu] = ((m.get("owner") or "").strip(), (m.get("owner_hotkey") or "").strip())
+
+    # 汇总各子网 **owner 自己** 的锁仓（α）。
+    #
+    # ⚠️ 口径与 `collect()` 的 owner_side **有意不同**，这里只认 coldkey，不认 hotkey。
+    # 原因（v1.30.85 实测发现）：SN3 的 `conviction` 里有 10 个**不同 coldkey**
+    # 都把币锁在同一个 hotkey 5E6yHkmZ 上（那是 owner 的验证者 hotkey），
+    # 合计 219,706 α。若按 `is_owner_hotkey` 判定，这 10 个人的钱会被全算成
+    # 「owner 自锁」；而分母只取 metrics.owner 那一个 coldkey（3,414 α），
+    # 于是算出 219706/3414 → 被 min 到 **100% 自锁**，纯属虚高。
+    # 自锁率答的是「项目方自己出钱锁了多少」，所以分子分母必须是**同一个 coldkey**：
+    #   分子 = 该 coldkey 名下的锁仓（治理锁）
+    #   分母 = 该 coldkey 在该子网的全部持仓
+    # 对「锁仓明细」用 hotkey 判定是对的（那些行确实锁在 owner 的 hotkey 上），
+    # 但那个口径不能拿来算自锁率。
+    agg = {}
+    for r in locks:
+        try:
+            nu = int(r.get("netuid"))
+        except (TypeError, ValueError):
+            continue
+        ck = (r.get("coldkey") or "").strip()
+        hk = (r.get("hotkey") or "").strip()
+        o_ck, o_hk = own.get(nu, ("", ""))
+        # 只认 coldkey 维度：metrics 的 owner，或该行被标记为 owner_coldkey
+        is_owner = bool(
+            (o_ck and ck == o_ck)
+            or (not o_ck and r.get("is_owner_coldkey") and ck)
+        )
+        a = agg.setdefault(nu, {"gov": 0.0, "tao": 0.0, "rows": 0,
+                                "third_rows": 0, "owner_ck": o_ck})
+        if is_owner:
+            a["gov"] += C._alpha(r.get("amount_locked"))
+            a["tao"] += C._alpha(r.get("amount_tao"))
+            a["rows"] += 1
+        else:
+            a["third_rows"] += 1
+        # owner 冷钱包兜底：metrics 缺 owner 时用锁仓行上的标志
+        if not a["owner_ck"] and r.get("is_owner_coldkey") and ck:
+            a["owner_ck"] = ck
+
+    targets = [(nu, a) for nu, a in agg.items() if a["gov"] > 0 and a["owner_ck"]]
+
+    # 先用增量缓存补齐：单 key 下 64 个子网要 2~5 分钟且失败率 30%~70%，
+    # 每次从零跑几乎凑不齐。已算出的子网持仓 24 小时内有效，只补缺口。
+    pos_cache = _rank_pos_load(cfg)
+    hit = 0
+    missing = []
+    for item in targets:
+        nu = item[0]
+        if nu in pos_cache:
+            hit += 1
+        else:
+            missing.append(item)
+    if hit:
+        log("项目方自锁率排名：%d 个子网用增量缓存（免请求），待取 %d 个"
+            % (hit, len(missing)))
+
+    def _one(item):
+        nu, a = item
+        # once=True：单个子网失败立刻跳过，把额度留给后面的子网。
+        # 120 个里坏几个不影响排名结论（报告会写明失败数），
+        # 但若每个都原地重试，重试会把后面的额度吃掉，变成整段 429。
+        got = _owner_holdings(cfg, nu, a["owner_ck"], log, once=True)
+        return nu, a, got
+
+    got_map = {}
+    fresh = {}                   # 本次新取到的持仓，稍后写回增量缓存
+    ok_n = 0
+    waits = 0
+    t_start = time.time()
+    for i, t in enumerate(missing, 1):
+        # 总时长硬上限：无人值守（定时任务/机器人）时不能无限跑，
+        # 宁可出一份「覆盖 80/120」的榜并写明失败数，也不能挂住进程。
+        if time.time() - t_start > _RANK_DEADLINE_SEC:
+            log("项目方自锁率排名：已达 %.0fs 上限，停止（已查 %d/%d，成功 %d）"
+                % (_RANK_DEADLINE_SEC, i - 1, len(missing), ok_n))
+            break
+        # 熔断冷却中：不要整体放弃，也不要空转——等冷却结束再继续。
+        # v1.30.85 修正：旧逻辑「见冷却即 break」在批量场景是错的。
+        # 实测该端点额度极紧（静默 5 分钟后也只连续通过 5 次），冷却必然
+        # 会触发好几次；一触发就把整批停掉，结果永远是「0 个子网可算」。
+        # 批量任务的正确容错是**等待并继续**，只有连续多轮毫无进展才放弃。
+        if TK.cooling():
+            waits += 1
+            if waits > _RANK_MAX_WAITS:
+                log("项目方自锁率排名：连续 %d 轮限流无进展，停止（已查 %d/%d）"
+                    % (waits, i - 1, len(missing)))
+                break
+            time.sleep(TK.COOL_SEC + 1.0)
+        try:
+            nu, a, got = _one(t)
+        except Exception:
+            continue
+        if got:
+            got_map[nu] = (a, got)
+            fresh[nu] = got
+            ok_n += 1
+            waits = 0            # 有进展就重置「无进展」计数
+        if i % 20 == 0:
+            log("项目方自锁率排名：进度 %d/%d，已成功 %d" % (i, len(missing), ok_n))
+
+    # 本次新取到的持仓立刻写回增量缓存——即使榜单因覆盖不足不落盘，
+    # 这些子网也是有效的，下次就少请求这么多。
+    _rank_pos_save(cfg, fresh)
+
+    # 合并：增量缓存打底，本次结果覆盖（本次的更新）
+    positions = dict(pos_cache)
+    for nu, got in fresh.items():
+        positions[nu] = got
+
+    items = []
+    failed = 0
+    for nu, a in targets:
+        if nu not in positions:
+            failed += 1
+            continue
+        bal, proto, _rows = positions[nu][:3]
+        gov = a["gov"]
+        total = max(bal, gov)          # 与 owner_lock_ratio 一致：两源取大
+        if total <= 0:
+            failed += 1
+            continue
+        locked = gov + max(0.0, proto - gov)
+        items.append({
+            "netuid": nu,
+            "name": _name(nu),
+            "ratio": min(1.0, locked / total),
+            "total": total,
+            "locked": locked,
+            "gov": gov,
+            "proto": proto,
+            "free": max(0.0, total - locked),
+            "owner_tao": a["tao"],
+            "own_rows": a["rows"],
+            "has_third": a["third_rows"] > 0,
+            "owner_coldkey": a["owner_ck"],
+        })
+
+    # 排序：自锁率降序；同率时锁仓 TAO 大的在前（体量大者更能守住门槛）
+    items.sort(key=lambda x: (-x["ratio"], -x["owner_tao"]))
+    of = len(items)
+    for i, x in enumerate(items, 1):
+        x["rank"] = i
+        x["of"] = of
+        x["is_me"] = (x["netuid"] == sn)
+    me = next((x for x in items if x["is_me"]), None)
+
+    out = {"netuid": sn, "me": me, "ranked": items, "count": of,
+           "scanned": len(targets), "failed": failed,
+           "pos_hit": hit, "pos_missing": len(missing),
+           "contest": sum(1 for x in items if x["has_third"]),
+           "snap_at": None}
+
+    # 本子网没进榜时，必须给出**具体原因**，不能只说「不参与排名」。
+    # 三种情况差别很大，混成一句话会让人误判子网状态：
+    #   ① owner 自己没锁仓 → 是真的「没押注」，属业务事实；
+    #   ② owner 有锁仓但持仓查不到（如 SN4：metrics.owner 地址在
+    #      leaderboard 上返回 400，根本没有持仓行）→ 是取数受限，不是没押注；
+    #   ③ 本次取数失败 → 是限流，与子网无关。
+    if me is None:
+        agg_me = next((a for nu, a in targets if nu == sn), None)
+        if agg_me is None:
+            # 本子网压根不在 targets 里：owner 在 conviction 里没有自己的锁仓行
+            out["me_missing_reason"] = (
+                "本子网 owner 在 conviction 中没有任何锁仓记录"
+                "（锁在 owner hotkey 上的他人资金不算 owner 自锁）")
+        elif sn not in positions:
+            # 有锁仓但持仓没取到：限流或该地址在 leaderboard 上无记录
+            out["me_missing_reason"] = (
+                "owner 有锁仓 %.0f α，但其持仓取数失败/无可查记录"
+                "（taostats 限流，或该地址未进 leaderboard 索引），"
+                "自锁率无法计算，不进榜" % agg_me["gov"])
+
+    if locks:
+        ts = locks[0].get("timestamp")
+        if ts:
+            try:
+                out["snap_at"] = datetime.datetime.fromisoformat(
+                    str(ts).replace("Z", "+00:00")).astimezone(_TZ8)
+            except Exception:
+                out["snap_at"] = None
+    log("项目方自锁率排名：全网 %d 个子网可算（失败 %d），SN%s 排名 %s"
+        % (of, failed, sn, (me or {}).get("rank", "未上榜")))
+    _rank_cache_save(cfg, out)
+    return out
+
+
 def collect(cfg, sn, log=None, with_ratio=True, with_rank=True):
     """取该子网全部锁仓行 + 门槛，返回 dict；取数失败抛 RuntimeError（不臆测）。
 
@@ -605,17 +1067,17 @@ def collect(cfg, sn, log=None, with_ratio=True, with_rank=True):
                      "scanned": 0, "total_items": 0, "src_ok": False,
                      "note": f"比例取数失败：{e}"}
 
-    # 全网项目方锁仓排名（v1.30.82）：独立取数段，失败降级为「未获取」，不影响主体
+    # 全网项目方自锁率排名（v1.30.84）：独立取数段，失败降级为「未获取」，不影响主体
     rank = None
     if with_rank:
         try:
-            rank = owner_lock_ranking(cfg, sn, log)
+            rank = owner_lock_ratio_ranking(cfg, sn, log)
         except Exception as e:
-            log(f"项目方锁仓排名获取失败（不影响锁仓明细）：{e}")
+            log(f"项目方自锁率排名获取失败（不影响锁仓明细）：{e}")
             # 降级字典必须与正常返回**同构**（字段齐全），否则调用方按正常结构
             # 取字段会 KeyError——正常路径能跑、限流时才崩，是最难查的一类 bug。
-            rank = {"netuid": sn, "me": None, "ranked": [], "count": 0, "total": 0,
-                    "contest": 0, "sum_tao": 0.0, "snap_at": None,
+            rank = {"netuid": sn, "me": None, "ranked": [], "count": 0,
+                    "scanned": 0, "failed": 0, "contest": 0, "snap_at": None,
                     "note": f"排名取数失败：{e}"}
 
     return {
@@ -682,76 +1144,94 @@ def _fmt_ratio_block(d):
 
 
 def _fmt_rank_block(d):
-    """全网项目方锁仓排名段（v1.30.82）。数据不足如实说缺什么，绝不编造名次。"""
+    """全网项目方自锁率排名段（v1.30.84）。数据不足如实说缺什么，绝不编造名次。
+
+    口径变了：排名看的是**自锁率**（锁仓 ÷ owner 自己全部 alpha），
+    不是锁仓绝对量。v1.30.82 按 TAO 绝对量排，答的是「谁押得多」；
+    本节答的是「谁把自己的仓位押得干净」——体量小的子网也能排前面。
+    """
     r = d.get("owner_rank")
     lines = []
     if not r:
         return lines
-    lines.append("【全网项目方锁仓排名】")
+    lines.append("【全网项目方自锁率排名】")
+    # 命中缓存必须声明：自锁率是慢变量，用几小时前的快照是合理的，
+    # 但读的人有权知道这个名次不是此刻的，否则会把旧排名当实时结论。
+    ch = r.get("cached_hours")
+    if ch is not None:
+        lines.append(f"（数据为 {ch:.1f} 小时前的快照，自锁率变化以天计，名次基本稳定）")
     if r.get("note"):
         lines.append(f"未获取：{r['note']}")
         lines.append("")
         return lines
     me = r.get("me")
     if not me:
-        lines.append(f"本子网 owner 无锁仓，不参与排名"
-                     f"（全网 {r.get('count', 0)} 个子网有 owner 锁仓，"
-                     f"其中 {r.get('contest', 0)} 个有第三方锁仓）")
+        # 注意顺序：note（取数失败）必须先判，否则会掉进这里被说成
+        # 「无锁仓，不参与排名」——把失败伪装成业务结论。
+        why = r.get("me_missing_reason")
+        if why:
+            lines.append(f"本子网未参与排名：{why}")
+        else:
+            lines.append(f"本子网 owner 无锁仓或持仓未取到，不参与排名"
+                         f"（全网 {r.get('count', 0)} 个子网可算）")
+        if r.get("failed"):
+            lines.append(f"⚠️ 另有 {r['failed']} 个子网取数失败，未进榜（不按 0% 计）")
         lines.append("")
         return lines
 
     rank, of = me["rank"], me["of"]
-    pct = rank / float(of) * 100 if of else 0.0
+    pct_pos = rank / float(of) * 100 if of else 0.0
     if rank <= 3:
-        tier = "最重押注的第一梯队"
-    elif pct <= 10:
-        tier = "重押注阵营"
-    elif pct <= 30:
-        tier = "中上水平"
-    elif pct <= 60:
-        tier = "中等偏下"
+        tier = "自锁最彻底的第一梯队"
+    elif pct_pos <= 10:
+        tier = "自锁率高位"
+    elif pct_pos <= 30:
+        tier = "自锁率中上"
+    elif pct_pos <= 60:
+        tier = "自锁率中等偏下"
     else:
-        tier = "轻押注，靠后"
+        tier = "自锁率靠后，留了大量弹药"
 
+    my = me["ratio"] * 100
     lines.append(f"排名：第 {rank} / {of} 名（{tier}）")
-    lines.append(f"owner 锁仓 {me['owner_tao']:,.2f} TAO"
-                 f"（{me['owner_alpha']:,.0f} α，{me['own_rows']} 行治理锁）")
-    lines.append(f"占全网 owner 锁仓总额的 {me['pct']:.2f}%"
-                 f"（全网合计 {r.get('sum_tao', 0):,.0f} TAO）")
-    if me.get("share") is not None:
-        lines.append(f"占本子网全部锁仓的 {me['share'] * 100:.2f}%"
-                     f"（本子网锁仓合计 {me['total_tao']:,.2f} TAO）")
+    lines.append(f"自锁率 {my:.2f}%：锁仓 {me['locked']:,.0f} α ÷ owner 全部持仓 "
+                 f"{me['total']:,.0f} α")
+    lines.append(f"→ 未锁 {me['free']:,.0f} α（还有 {100 - my:.2f}% 的仓位没押上去）")
+    lines.append(f"明细：治理锁 {me['gov']:,.0f} α ｜ 协议锁 {me['proto']:,.0f} α"
+                 f" ｜ 锁仓折合 {me['owner_tao']:,.2f} TAO")
 
-    # 与榜首 / 相邻名次的差距，给「差多少」而不是只给名次。
-    # 注意：不能拿 rank 当 ranked 的下标——rank 是全网名次，ranked 里不一定
-    # 每个名次都在（调用方可能只传了部分行），按下标取会 IndexError 或取错人。
+    # 与榜首、相邻名次的**比例**差距（百分点，不是 TAO——本节比的是比例）
     by_rank = {x["rank"]: x for x in r["ranked"]}
     top = by_rank.get(1)
     if top and top["netuid"] != me["netuid"]:
-        ratio = (me["owner_tao"] / top["owner_tao"] * 100) if top["owner_tao"] else 0.0
         tn = f"SN{top['netuid']} {top['name']}".strip()
-        lines.append(f"榜首：{tn} {top['owner_tao']:,.2f} TAO → 本子网为其 {ratio:.1f}%")
+        lines.append(f"榜首：{tn} 自锁 {top['ratio'] * 100:.2f}%"
+                     f" → 本子网{'高' if my >= top['ratio'] * 100 else '低'} "
+                     f"{abs(my - top['ratio'] * 100):.2f} 个百分点")
     prev = by_rank.get(rank - 1)
     if prev:
-        gap = prev["owner_tao"] - me["owner_tao"]
-        lines.append(f"落后上一名 SN{prev['netuid']} {gap:,.2f} TAO")
+        lines.append(f"落后上一名 SN{prev['netuid']} "
+                     f"{(prev['ratio'] - me['ratio']) * 100:.2f} 个百分点")
     nxt = by_rank.get(rank + 1)
     if nxt:
-        gap = me["owner_tao"] - nxt["owner_tao"]
-        lines.append(f"领先下一名 SN{nxt['netuid']} {gap:,.2f} TAO")
+        lines.append(f"领先下一名 SN{nxt['netuid']} "
+                     f"{(me['ratio'] - nxt['ratio']) * 100:.2f} 个百分点")
 
     others = [x for x in r["ranked"] if not x["is_me"]][:5]
     if others:
         lines.append("前五名（不含本子网）：")
         for x in others:
             nm = f" {x['name']}" if x["name"] else ""
-            lines.append(f"  {x['rank']}. SN{x['netuid']}{nm}  {x['owner_tao']:,.2f} TAO"
-                         f" ｜ {x['pct']:.1f}%")
-    if not me["has_third"]:
-        lines.append("⚠️ 本子网无第三方锁仓：owner 虽排第 %s，但这条子网目前没有对手在争。"
-                     "这 %s 个里有 %s 个子网有人来争。" % (rank, of, r.get("contest", 0)))
-    lines.append("口径：按 amount_tao（锁仓折算 TAO）排名，不用 α——各子网 α 价格差几倍，"
-                 "直接比 α 不可比。owner 侧含治理锁 + 绑定 owner hotkey 的锁 + 协议锁。")
+            lines.append(f"  {x['rank']}. SN{x['netuid']}{nm}  自锁 {x['ratio'] * 100:.2f}%"
+                         f" ｜ {x['locked']:,.0f} α / {x['total']:,.0f} α")
+    if r.get("failed"):
+        lines.append(f"⚠️ {r['failed']} 个子网取数失败未进榜（按「未取到」处理，未按 0% 计入）")
+    if not me.get("has_third"):
+        lines.append("⚠️ 本子网无第三方锁仓：自锁率再高也说明没人来争，"
+                     "这是「自己押得多」而非「守得住」。")
+    lines.append("口径：自锁率 = owner 锁仓 ÷ owner 在该子网的全部 alpha 持仓"
+                 "（同一 coldkey 名下所有 hotkey 合并）。按**比例**排名，与子网体量、"
+                 "α 价格无关，因此小巧子网也能排前面。")
     lines.append("")
     return lines
 

@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.83"
+__version__ = "1.30.85"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -5871,7 +5871,7 @@ if __name__ == "__main__":
                          "emission=子网排放比例分配（<SN> [nopush]，所有者/矿工/验证者三方比例）；"
                          "emission_rank=全网排放榜（省略=前10榜，跟 SN=单子网 [nopush]，排放没开写排放：关）；"
                          "lock_report=指定子网锁仓明细（<SN> [nopush] [noratio] [norank]，列出全部锁仓行含 owner 自锁、"
-                         "发起时间、owner 锁仓比例与全网项目方锁仓排名）")
+                         "发起时间、owner 锁仓比例与全网项目方自锁率排名）")
     ap.add_argument("extra", nargs="*",
                     help="daily: 一个或多个日期 YYYY-MM-DD；repush: 日期 [tg|feishu]（省略则双推）；"
                          "resummarize: 日期 反馈内容 [tg|feishu]；chat: [日期] [天数] [tg|feishu]；"
@@ -6103,7 +6103,9 @@ if __name__ == "__main__":
             push = not any(x.lower() in ("nopush", "--no-push") for x in args.extra)
             # noratio（v1.30.80）：跳过 owner 锁仓比例那段约 20 次额外请求
             with_ratio = not any(x.lower() in ("noratio", "--no-ratio") for x in args.extra)
-            # norank（v1.30.82）：跳过全网项目方锁仓排名那段约 5 次请求
+            # norank（v1.30.82 起）：跳过全网项目方自锁率排名那段
+            # （v1.30.84 改为逐个子网精确查询 owner 持仓，约等于子网数 120 次请求，
+            #  耗时 1~2 分钟；赶时间或在限流时段建议带 norank）
             with_rank = not any(x.lower() in ("norank", "--no-rank") for x in args.extra)
             rest = [x for x in args.extra
                     if x.lower() not in ("nopush", "--no-push", "noratio", "--no-ratio",

@@ -18,6 +18,36 @@ import challenge_intel as C
 
 TZ8 = datetime.timezone(datetime.timedelta(hours=8))
 
+# 单测在 mock 层做，不需要真实节流；v1.30.84 把默认间隔提到 1.1s（实测额度），
+# 不关掉会让纯逻辑用例凭空慢十几秒。
+_ORIG_GAP = LR.TK.min_gap()
+
+# v1.30.85：排名缓存会落盘，测试必须隔离 cache 目录。
+# 否则 mock 出来的「1 个子网」快照会写进真实 cache/，之后真实查询命中它，
+# 报告变成「第 1 / 1 名」——数据错得毫无痕迹（真实踩过这次）。
+import shutil as _shutil
+import tempfile as _tempfile
+
+_ISO = {"dir": None, "orig": None}
+
+
+def setUpModule():
+    LR.TK.set_min_gap(0)
+    _ISO["dir"] = _tempfile.mkdtemp(prefix="lockcache_")
+    _ISO["orig"] = (LR._rank_cache_path, LR._rank_pos_path)
+    LR._rank_cache_path = lambda cfg: os.path.join(
+        _ISO["dir"], "owner_lock_ratio_rank.json")
+    LR._rank_pos_path = lambda cfg: os.path.join(
+        _ISO["dir"], "owner_lock_positions.json")
+
+
+def tearDownModule():
+    LR.TK.set_min_gap(_ORIG_GAP)
+    if _ISO["orig"] is not None:
+        LR._rank_cache_path, LR._rank_pos_path = _ISO["orig"]
+    if _ISO["dir"]:
+        _shutil.rmtree(_ISO["dir"], ignore_errors=True)
+
 # ---- 真实 fixture（12-19 20:1x 快照，单位为 taostats base units 字符串）----
 SN43_POOL = {
     "netuid": 43, "block_number": 9756306,
@@ -83,6 +113,32 @@ SN44_LOCKS = [
      "conviction": "14089441270741", "is_owner_hotkey": True,
      "is_owner_coldkey": True, "perpetual": True},
 ]
+
+
+
+# v1.30.85：排名缓存会落盘，测试必须隔离 cache 目录。
+# 否则 mock 出来的「1 个子网」快照会写进真实 cache/，之后真实查询命中它，
+# 报告变成「第 1 / 1 名」——数据错得毫无痕迹（真实踩过这次）。
+import shutil as _shutil
+import tempfile as _tempfile
+
+_ISO = {"dir": None, "orig": None}
+
+
+def setUpModule():
+    _ISO["dir"] = _tempfile.mkdtemp(prefix="lockcache_")
+    _ISO["orig"] = (LR._rank_cache_path, LR._rank_pos_path)
+    LR._rank_cache_path = lambda cfg: os.path.join(
+        _ISO["dir"], "owner_lock_ratio_rank.json")
+    LR._rank_pos_path = lambda cfg: os.path.join(
+        _ISO["dir"], "owner_lock_positions.json")
+
+
+def tearDownModule():
+    if _ISO["orig"] is not None:
+        LR._rank_cache_path, LR._rank_pos_path = _ISO["orig"]
+    if _ISO["dir"]:
+        _shutil.rmtree(_ISO["dir"], ignore_errors=True)
 
 
 class _FakeRows:
@@ -162,7 +218,7 @@ class TestCollectAndRender(unittest.TestCase):
             "/v1/subnets/pools": [SN43_POOL],
             "/v1/subnets/metrics": [SN43_MET],
         }))
-        d = LR.collect({}, 43)
+        d = LR.collect({}, 43, with_ratio=False, with_rank=False)
         self.assertEqual(len(d["rows"]), 3)
         self.assertEqual(len(d["third"]), 2)
         self.assertEqual(len(d["owner_rows"]), 1)
@@ -178,7 +234,7 @@ class TestCollectAndRender(unittest.TestCase):
             "/v1/subnets/pools": [SN43_POOL],
             "/v1/subnets/metrics": [SN43_MET],
         }))
-        d = LR.collect({}, 43)
+        d = LR.collect({}, 43, with_ratio=False, with_rank=False)
         txt = LR.format_report(d)
         self.assertIn("SN43", txt)
         self.assertIn("Graphite", txt, "名称应从 subnets.json 取到")
@@ -196,7 +252,7 @@ class TestCollectAndRender(unittest.TestCase):
             "/v1/subnets/pools": [SN44_POOL],
             "/v1/subnets/metrics": [SN44_MET],
         }))
-        d = LR.collect({}, 44)
+        d = LR.collect({}, 44, with_ratio=False, with_rank=False)
         self.assertEqual(len(d["third"]), 0)
         self.assertEqual(len(d["owner_rows"]), 3)
         txt = LR.format_report(d)
@@ -210,7 +266,7 @@ class TestCollectAndRender(unittest.TestCase):
             "/v1/subnets/pools": [SN44_POOL],
             "/v1/subnets/metrics": [SN44_MET],
         }))
-        d = LR.collect({}, 44)
+        d = LR.collect({}, 44, with_ratio=False, with_rank=False)
         txt = LR.format_report(d)
         self.assertIn("没有任何锁仓行", txt)
 
@@ -222,7 +278,7 @@ class TestCollectAndRender(unittest.TestCase):
             "/v1/subnets/metrics": [],
         }))
         with self.assertRaises(RuntimeError) as ctx:
-            LR.collect({}, 43)
+            LR.collect({}, 43, with_ratio=False, with_rank=False)
         self.assertIn("SN43", str(ctx.exception))
 
     def test_required_endpoint_fail_raises(self):
@@ -230,7 +286,7 @@ class TestCollectAndRender(unittest.TestCase):
         _patch(_FakeRows({"/v1/subnets/pools": [SN43_POOL]},
                          fail={"/v1/subnets/conviction"}))
         with self.assertRaises(RuntimeError):
-            LR.collect({}, 43)
+            LR.collect({}, 43, with_ratio=False, with_rank=False)
 
 
 class TestRunLockReport(unittest.TestCase):

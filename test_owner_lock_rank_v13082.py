@@ -59,6 +59,37 @@ def _fake_rows(rows, mets=None, pools=None, fail_path=None):
     return _rows
 
 
+
+# v1.30.85：排名缓存会落盘，测试必须隔离 cache 目录。
+# 否则 mock 出来的「1 个子网」快照会写进真实 cache/，之后真实查询命中它，
+# 报告变成「第 1 / 1 名」——数据错得毫无痕迹（真实踩过这次）。
+import shutil as _shutil
+import tempfile as _tempfile
+
+_ISO = {"dir": None, "orig": None}
+
+# 单测不需要真实节流（v1.30.84 默认间隔 1.1s，不关会凭空慢十几秒）。
+_ORIG_GAP = LR.TK.min_gap()
+
+
+def setUpModule():
+    LR.TK.set_min_gap(0)
+    _ISO["dir"] = _tempfile.mkdtemp(prefix="lockcache_")
+    _ISO["orig"] = (LR._rank_cache_path, LR._rank_pos_path)
+    LR._rank_cache_path = lambda cfg: os.path.join(
+        _ISO["dir"], "owner_lock_ratio_rank.json")
+    LR._rank_pos_path = lambda cfg: os.path.join(
+        _ISO["dir"], "owner_lock_positions.json")
+
+
+def tearDownModule():
+    LR.TK.set_min_gap(_ORIG_GAP)
+    if _ISO["orig"] is not None:
+        LR._rank_cache_path, LR._rank_pos_path = _ISO["orig"]
+    if _ISO["dir"]:
+        _shutil.rmtree(_ISO["dir"], ignore_errors=True)
+
+
 class TestRankCalc(unittest.TestCase):
     def setUp(self):
         self._orig = LR.C._rows
@@ -149,13 +180,13 @@ class TestRankCalc(unittest.TestCase):
                          "timestamp": "2026-12-23T06:00:00.000Z", "block_number": 9780000}]
             return []
 
-        orig_rows, orig_rank = LR.C._rows, LR.owner_lock_ranking
+        orig_rows, orig_rank = LR.C._rows, LR.owner_lock_ratio_ranking
         LR.C._rows = _rows
-        LR.owner_lock_ranking = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("429"))
+        LR.owner_lock_ratio_ranking = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("429"))
         try:
-            d = LR.collect({}, 4, with_ratio=False)
+            d = LR.collect({}, 4, with_ratio=False, with_rank=True)
         finally:
-            LR.C._rows, LR.owner_lock_ranking = orig_rows, orig_rank
+            LR.C._rows, LR.owner_lock_ratio_ranking = orig_rows, orig_rank
 
         deg = d["owner_rank"]
         # 降级路径下渲染不得崩，且不能编造名次
@@ -163,7 +194,8 @@ class TestRankCalc(unittest.TestCase):
         self.assertIn("未获取", txt)
         self.assertNotIn("第 ", txt)
         # 结构同构：这些字段必须存在（用下标取，不吃 .get 兜底）
-        for key in ("contest", "sum_tao", "ranked", "me", "count", "total", "snap_at"):
+        # v1.30.84：自锁率排名的字段是 scanned/failed，不再是 total/sum_tao。
+        for key in ("contest", "ranked", "me", "count", "scanned", "failed", "snap_at"):
             self.assertIn(key, deg, "降级字典缺字段 %s" % key)
 
     def test_failure_raises_not_fake_rank(self):
@@ -193,18 +225,18 @@ class TestRankCalc(unittest.TestCase):
                              "block_number": 9780000,
                              "timestamp": "2026-12-23T06:00:00.000Z"}]
                 if path == "/v1/subnets/conviction":
-                    # 第一次（锁仓明细）正常，排名阶段再挂 —— 用调用次数区分太重，
-                    # 这里直接让排名独立失败：由 patch owner_lock_ranking 实现
+                    # 这里直接让排名独立失败：由 patch owner_lock_ratio_ranking 实现
+                    # （v1.30.84 起 collect() 改用自锁率版本，patch 旧函数名不会生效）
                     return list(rows)
                 return []
 
             LR.C._rows = _rows
-            orig_rank = LR.owner_lock_ranking
-            LR.owner_lock_ranking = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("429"))
+            orig_rank = LR.owner_lock_ratio_ranking
+            LR.owner_lock_ratio_ranking = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("429"))
             try:
-                d = LR.collect({}, 4, with_ratio=False)
+                d = LR.collect({}, 4, with_ratio=False, with_rank=True)
             finally:
-                LR.owner_lock_ranking = orig_rank
+                LR.owner_lock_ratio_ranking = orig_rank
             self.assertEqual(len(d["rows"]), 1)
             self.assertTrue(d["owner_rank"]["note"].startswith("排名取数失败"))
             txt = LR.format_report(d)
@@ -216,7 +248,11 @@ class TestRankCalc(unittest.TestCase):
 
 class TestRankRender(unittest.TestCase):
     def _d(self, me_extra=None, ranked=None):
+        # v1.30.84 起渲染段按**自锁率**展示，fixture 必须带 ratio/total/locked/free；
+        # 本子网 SN4 实测 183,019 / 963,786 = 18.99%
         me = {"netuid": 4, "name": "Targon", "rank": 6, "of": 120,
+              "ratio": 0.1899, "total": 963786.0, "locked": 183019.0,
+              "gov": 183019.0, "proto": 0.0, "free": 780767.0,
               "owner_tao": 8733.63, "owner_alpha": 183019, "own_rows": 1,
               "pct": 2.61, "share": 1.0, "total_tao": 8733.63,
               "has_third": False, "is_me": True}
@@ -225,39 +261,52 @@ class TestRankRender(unittest.TestCase):
             # rank 必须连续（1..N），与真实数据一致；本子网排第 6
             rk = [
                 {"netuid": 51, "name": "lium.io", "rank": 1, "of": 120, "owner_tao": 57870.2,
+                 "ratio": 0.9821, "locked": 1000.0, "total": 1018.2,
                  "pct": 17.3, "is_me": False, "has_third": True},
                 {"netuid": 64, "name": "Chutes", "rank": 2, "of": 120, "owner_tao": 45880.8,
+                 "ratio": 0.9134, "locked": 1000.0, "total": 1094.8,
                  "pct": 13.7, "is_me": False, "has_third": True},
                 {"netuid": 8, "name": "Vanta", "rank": 3, "of": 120, "owner_tao": 38101.2,
+                 "ratio": 0.7508, "locked": 1000.0, "total": 1331.9,
                  "pct": 11.4, "is_me": False, "has_third": True},
                 {"netuid": 0, "name": "Root", "rank": 4, "of": 120, "owner_tao": 28425.7,
+                 "ratio": 0.6002, "locked": 1000.0, "total": 1666.1,
                  "pct": 8.5, "is_me": False, "has_third": True},
                 {"netuid": 9, "name": "iota", "rank": 5, "of": 120, "owner_tao": 26479.8,
+                 "ratio": 0.4125, "locked": 1000.0, "total": 2424.2,
                  "pct": 7.9, "is_me": False, "has_third": True},
                 me,
                 {"netuid": 21, "name": "any-ai", "rank": 7, "of": 120, "owner_tao": 6000.0,
+                 "ratio": 0.1801, "locked": 1000.0, "total": 5552.5,
                  "pct": 1.8, "is_me": False, "has_third": False},
             ]
         else:
             rk = ranked
         return {"netuid": 4, "owner_rank": {
             "netuid": 4, "me": me, "ranked": rk, "count": 120, "total": 120,
+            "scanned": 120, "failed": 0,
             "contest": 24, "sum_tao": 334918.7, "snap_at": None}}
 
     def _txt(self, d):
         return "\n".join(LR._fmt_rank_block(d))
 
     def test_block_shows_rank_and_share(self):
+        """v1.30.84 口径改为自锁率：名次 + 比例 + 分子分母都要出现。"""
         t = self._txt(self._d())
         self.assertIn("第 6 / 120 名", t)
-        self.assertIn("8,733.63 TAO", t)
-        self.assertIn("2.61%", t)
+        self.assertIn("18.99%", t)
+        self.assertIn("183,019", t)
+        self.assertIn("963,786", t)
 
     def test_top_comparison(self):
-        """必须给出「本子网是榜首的百分之几」，只给名次信息量不够。"""
+        """必须给出与榜首的差距，只给名次信息量不够。
+
+        v1.30.84 起按**百分点**比较（本节比的是比例），不再用「为其百分之几」。
+        """
         t = self._txt(self._d())
         self.assertIn("榜首", t)
-        self.assertIn("15.1%", t, "8733.63 / 57870.2 ≈ 15.1%")
+        self.assertIn("SN51", t)
+        self.assertIn("个百分点", t)
 
     def test_gap_to_neighbors(self):
         t = self._txt(self._d())
@@ -265,10 +314,10 @@ class TestRankRender(unittest.TestCase):
         self.assertIn("领先下一名", t)
 
     def test_third_party_warning(self):
-        """无第三方锁仓要提醒：排名靠前但没人来争，别误读成「很安全」的反面。"""
+        """无第三方锁仓要提醒：自锁率再高也只说明自己押得多，不代表守得住。"""
         t = self._txt(self._d())
         self.assertIn("无第三方锁仓", t)
-        self.assertIn("24", t, "应给出全网有对手的子网数")
+        self.assertIn("自己押得多", t)
 
     def test_no_rank_owner_case(self):
         """owner 无锁仓：说清楚为什么不排名，不能显示成第 0 名或 100%。"""

@@ -54,7 +54,7 @@ def _log(fn, msg):
 # ---------------------------------------------------------------------------
 # 取数
 # ---------------------------------------------------------------------------
-def _api_get(cfg, path, params=None, log=None, _fast=False):
+def _api_get(cfg, path, params=None, log=None, _fast=False, attempts=None):
     """GET 一个 taostats 端点。必带 User-Agent（实测无 UA 返回 403）；复用 pipeline 代理。
 
     v1.30.60：429 限速自动等待重试（discord _api_fetch 同款退避）。
@@ -83,7 +83,14 @@ def _api_get(cfg, path, params=None, log=None, _fast=False):
     qs = urllib.parse.urlencode({k: v for k, v in (params or {}).items() if v is not None})
     url = API_BASE + path + ("?" + qs if qs else "")
     P._CFG = cfg                      # net_open 的代理策略读这个全局
-    attempts = _API_RETRIES_FAST if _fast else _API_RETRIES
+    # v1.30.85：`attempts` 显式指定总尝试次数，供**批量低优先级**取数用。
+    # 批量场景（如全网 120 个子网的排名）里单个子网失败无所谓，但若每个都原地
+    # 重试 4~8 次，重试本身就吃掉后面的额度，把偶发失败放大成整段雪崩。
+    # 传 attempts=1 表示「只试一次，失败立刻交给上层跳过」。
+    if attempts is not None:
+        attempts = max(1, int(attempts))
+    else:
+        attempts = _API_RETRIES_FAST if _fast else _API_RETRIES
     key = keys[0]
     last = None
     for i in range(attempts):

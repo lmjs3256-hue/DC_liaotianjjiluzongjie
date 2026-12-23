@@ -134,7 +134,7 @@ class ApiAllNoSilentTruncateTest(unittest.TestCase):
                 "pagination": {"total_items": 1000, "next_page": 2}}
         calls = {"n": 0}
 
-        def fake_get(cfg, path, params=None, log=None, _fast=False):
+        def fake_get(cfg, path, params=None, log=None, _fast=False, attempts=None):
             calls["n"] += 1
             if calls["n"] == 1:
                 return good
@@ -151,7 +151,7 @@ class ApiAllNoSilentTruncateTest(unittest.TestCase):
                 "pagination": {"total_items": 1000, "next_page": 2}}
         calls = {"n": 0}
 
-        def fake_get(cfg, path, params=None, log=None, _fast=False):
+        def fake_get(cfg, path, params=None, log=None, _fast=False, attempts=None):
             calls["n"] += 1
             if calls["n"] == 1:
                 return good
@@ -165,6 +165,41 @@ class ApiAllNoSilentTruncateTest(unittest.TestCase):
                     G._api_all(_cfg(), "/v1/x", {}, None)
                 # 冷却中不得出现「等 1.5s 再重试」那一跳
                 self.assertEqual(sl.call_count, 0)
+
+    def test_高成功率下连续抖动不熔断(self):
+        """批量场景（v1.30.85）：偶发连续失败但整体成功率高时，绝不能熔断。
+
+        真实踩过：批量跑 120 个子网，成功率约 80%，但偶发连续 8 次抖动，
+        旧判据立刻判定「窗口已满」→ 上层见冷却即整体停手 → **整批任务被
+        一次误判干掉**，最终 0 个子网可算、报告 0 名次。
+        正确判据必须同时看「近期失败占比」，否则分不清「窗口打满」和「抖动」。
+        """
+        TK.reset_cool()
+        # 模拟：5 成 1 败的健康流量，中间夹一段 8 连败的抖动
+        for _ in range(10):
+            TK.note_ok()
+            TK.note_fail()
+        for _ in range(TK.COOL_STREAK):
+            TK.note_fail()
+        self.assertFalse(TK.cooling(),
+                         "成功率仍高时不得熔断，否则整批批量任务会被误杀")
+
+    def test_近期几乎全失败则熔断(self):
+        """真正的窗口打满：近期几乎全是失败 → 必须熔断，别空转。"""
+        TK.reset_cool()
+        fired = False
+        for _ in range(TK.COOL_STREAK):
+            fired = TK.note_fail() or fired
+        self.assertTrue(fired)
+        self.assertTrue(TK.cooling())
+
+    def test_一次成功就解除冷却(self):
+        TK.reset_cool()
+        for _ in range(TK.COOL_STREAK):
+            TK.note_fail()
+        self.assertTrue(TK.cooling())
+        TK.note_ok()
+        self.assertFalse(TK.cooling(), "任一成功即视为窗口恢复")
 
 
 if __name__ == "__main__":

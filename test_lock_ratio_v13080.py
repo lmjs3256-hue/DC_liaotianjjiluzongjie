@@ -189,6 +189,27 @@ class TestRatioCalc(unittest.TestCase):
         self.assertIn("取数失败", r["note"])
         self.assertIn("限流", r["note"])
 
+    def test_scan_breaker_fires_on_interleaved_failures(self):
+        """失败页**交错**出现时也必须熔断（v1.30.82 修的正是这个）。
+
+        真实场景：并发 3 路，成功页夹在失败页中间，连续失败计数一直被归零，
+        旧判据（连续失败）形同虚设——实测 37 页里 17 页失败却一次没熔断，
+        白跑 3 分多钟。判据改为累计失败占比后必须能拦住。
+        """
+        pages = {}
+        for p in range(1, 41):                      # 40 页
+            pages[p] = _page([_lb_row(OTHER_CK, 100)], total=8000, page=p)
+        pages[2] = _page([_lb_row(OWNER_CK, 80_000)], total=8000, page=2)
+        # 失败页交错：2~31 中隔一个失败，连续失败最多 1 → 旧判据必漏
+        fails = {p for p in range(3, 32) if p % 2 == 1}
+        api = _FakeAPI(holder=None, pages=pages, fail_pages=fails)
+        _patch(api)
+        res = LR._lb_scan({}, 4, OWNER_CK, 0)
+        self.assertFalse(res["ok"])
+        self.assertLessEqual(res["pages"], 20,
+                             "累计失败超阈值应熔断，实际翻了 %s 页" % res["pages"])
+        self.assertIn("失败占比", res["err"])
+
     def test_scan_breaker_stops_on_mass_rate_limit(self):
         """整段限流时熔断（v1.30.81）：不该把 37 页全翻一遍再给个覆盖率 55% 的数。"""
         api = _FakeAPI(holder=None, pages={
@@ -198,7 +219,7 @@ class TestRatioCalc(unittest.TestCase):
         res = LR._lb_scan({}, 4, OWNER_CK, 0)
         self.assertFalse(res["ok"])
         self.assertLessEqual(res["pages"], 12, "连续失败应尽早熔断，实际翻了 %s 页" % res["pages"])
-        self.assertIn("连续", res["err"])
+        self.assertIn("失败占比", res["err"])
 
     def test_scan_no_breaker_when_failures_sparse(self):
         """零星失败不熔断：还要把剩余页扫完（否则覆盖率被人为压低）。"""

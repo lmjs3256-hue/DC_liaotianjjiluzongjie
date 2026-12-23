@@ -226,7 +226,7 @@ def _lb_scan(cfg, sn, target, total_items=0, log=None):
             res["rows"] += 1
 
     failed = 0
-    streak = 0                       # 连续失败页数：用来判断是不是整段限流
+    streak = 0                       # 连续失败页数（保留用于日志/诊断）
     broken = ""                      # 熔断原因
     chunk = _LB_WORKERS * 2
     # 必须用 while 而不是 range：total 是在第一页回来后才确定的，
@@ -268,14 +268,16 @@ def _lb_scan(cfg, sn, target, total_items=0, log=None):
             if not rows:                            # 空页 = 已到末尾
                 pages = min(pages, p)
                 break
-        # 熔断（v1.30.81）：连续失败过多说明整段都在限流窗口里，继续翻只会
-        # 白等几十秒再给出一个覆盖率 55% 的假数字。宁可尽早收手，明确告知不完整。
-        if streak >= _LB_SCAN_FAIL_MIN and (res["pages"] and
-                                            streak / float(res["pages"]) >= _LB_SCAN_FAIL_RATIO):
-            broken = "连续 %d 页限流" % streak
+        # 熔断（v1.30.81 引入，v1.30.82 修正判据）：失败过多就尽早收手，
+        # 别把 37 页全翻完再交出覆盖率 55% 的假数字。
+        # ⚠️ 判据必须是**累计失败占比**，不能是「连续失败」：并发 3 路时成功页
+        # 会夹在失败页中间把 streak 归零，实测 37 页里 17 页失败却一次都没熔断，
+        # 白跑 3 分多钟。累计占比对交错的失败是稳的。
+        if failed >= _LB_SCAN_FAIL_MIN and failed / float(res["pages"]) >= _LB_SCAN_FAIL_RATIO:
+            broken = "失败占比 %d/%d 页超阈值" % (failed, res["pages"])
             if log:
-                log("锁仓比例：连续 %d 页取数失败，停止扫描（剩余 %d 页未取）"
-                    % (streak, max(0, pages - res["pages"])))
+                log("锁仓比例：已翻 %d 页其中 %d 页失败，超出阈值，停止扫描（剩余 %d 页未取）"
+                    % (res["pages"], failed, max(0, pages - res["pages"])))
             break
     res["ok"] = (failed == 0)
     if failed:
@@ -371,11 +373,144 @@ def owner_lock_ratio(cfg, sn, owner_ck, gov_locked, log=None, scan=True):
     return out
 
 
-def collect(cfg, sn, log=None, with_ratio=True):
+def owner_lock_ranking(cfg, sn, log=None):
+    """全网「项目方（owner）锁仓」横向排名（v1.30.82）。
+
+    用户需求：不只看本子网 owner 锁了多少，还要知道它在全网排第几。
+
+    口径（三个关键取舍，都写进报告说明，避免误读）：
+      ① **排名主口径用 amount_tao，不用 α**。各子网 α 价格差几倍，100 万 α 在
+         便宜子网可能只值 1 万 TAO，直接比 α 是关公战秦琼。`amount_tao` 是
+         链上锁仓对应的 TAO 值，跨子网可加、可比。
+      ② **owner 侧 = 治理锁 + 协议锁 + 绑定在 owner hotkey 上的锁**，与
+         `collect()` 的 `owner_side` 判定完全一致（is_owner_hotkey /
+         is_owner_coldkey / coldkey==owner / hotkey==owner hotkey），保证
+         「本子网数字」和「排名里的本子网数字」对得上。
+      ③ **分母占比 = owner 锁仓 ÷ 该子网全部锁仓（owner + 第三方）**，衡量
+         「这条子网的控制权有几成押在项目方自己手里」。owner 锁仓为 0 的子网
+         不排名（没锁就没得排）。
+
+    取数成本：conviction 约 3 页、metrics 1 页、pools 1 页，约 5 次请求。
+    返回 dict；取数失败抛 RuntimeError（由调用方降级为「未获取」，不编造名次）。
+    """
+    log = log or (lambda s: None)
+    P._CFG = cfg
+
+    locks = C._rows(cfg, "/v1/subnets/conviction",
+                    {"order_by": "conviction", "order_dir": "desc"}, log, required=True)
+    mets = C._rows(cfg, "/v1/subnets/metrics", {}, log) or []
+    pools = C._rows(cfg, "/v1/subnets/pools", {}, log) or []
+
+    # netuid → (owner_coldkey, owner_hotkey)
+    own = {}
+    for m in mets:
+        try:
+            nu = int(m.get("netuid"))
+        except (TypeError, ValueError):
+            continue
+        own[nu] = ((m.get("owner") or "").strip(), (m.get("owner_hotkey") or "").strip())
+
+    agg = {}
+    for r in locks:
+        try:
+            nu = int(r.get("netuid"))
+        except (TypeError, ValueError):
+            continue
+        ck = (r.get("coldkey") or "").strip()
+        hk = (r.get("hotkey") or "").strip()
+        a = agg.setdefault(nu, {"owner_alpha": 0.0, "owner_tao": 0.0, "owner_conv": 0.0,
+                                "own_rows": 0, "third_alpha": 0.0, "third_tao": 0.0,
+                                "third_conv": 0.0, "third_rows": 0})
+        mass = C._alpha(r.get("amount_locked"))
+        tao = C._alpha(r.get("amount_tao"))
+        conv = C._alpha(r.get("conviction"))
+        o_ck, o_hk = own.get(nu, ("", ""))
+        is_owner = bool(
+            r.get("is_owner_hotkey") or r.get("is_owner_coldkey")
+            or (o_ck and ck == o_ck) or (o_hk and hk == o_hk)
+        )
+        if is_owner:
+            a["owner_alpha"] += mass
+            a["owner_tao"] += tao
+            a["owner_conv"] += conv
+            a["own_rows"] += 1
+        else:
+            a["third_alpha"] += mass
+            a["third_tao"] += tao
+            a["third_conv"] += conv
+            a["third_rows"] += 1
+
+    # 各子网 α 价格（用于把锁仓折算成「全网占比」时的可选参考）
+    price = {}
+    for p in pools:
+        try:
+            price[int(p.get("netuid"))] = float(p.get("price") or 0)
+        except (TypeError, ValueError):
+            continue
+
+    items = []
+    for nu, a in agg.items():
+        total_tao = a["owner_tao"] + a["third_tao"]
+        total_alpha = a["owner_alpha"] + a["third_alpha"]
+        items.append({
+            "netuid": nu,
+            "name": _name(nu),
+            "owner_tao": a["owner_tao"],
+            "own_rows": a["own_rows"],
+            "owner_alpha": a["owner_alpha"],
+            "third_tao": a["third_tao"],
+            "total_tao": total_tao,
+            "total_alpha": total_alpha,
+            "share": (a["owner_tao"] / total_tao) if total_tao > 0 else None,
+            "own_share_alpha": (a["owner_alpha"] / total_alpha) if total_alpha > 0 else None,
+            "has_third": a["third_rows"] > 0,
+            "price": price.get(nu, 0.0),
+            "owner_coldkey": own.get(nu, ("", ""))[0],
+            "owner_hotkey": own.get(nu, ("", ""))[1],
+        })
+
+    ranked = [x for x in items if x["owner_tao"] > 0]
+    ranked.sort(key=lambda x: -x["owner_tao"])
+    total_owner_tao = sum(x["owner_tao"] for x in ranked)
+    for i, x in enumerate(ranked, 1):
+        x["rank"] = i
+        x["of"] = len(ranked)
+        x["pct"] = (x["owner_tao"] / total_owner_tao * 100) if total_owner_tao > 0 else 0.0
+        x["is_me"] = (x["netuid"] == sn)
+
+    me = next((x for x in ranked if x["is_me"]), None)
+    # contest = 有第三方锁仓的子网数。这是「真有人来争」的范围，比「有 owner 锁仓的
+    # 子网数」更有决策价值：大部分子网 owner 自锁 100%，压根没有对手。
+    contest = sum(1 for x in ranked if x["has_third"])
+    out = {
+        "netuid": sn,
+        "me": me,
+        "ranked": ranked,
+        "count": len(ranked),
+        "total": len(items),
+        "contest": contest,
+        "sum_tao": total_owner_tao,
+        "snap_at": None,
+    }
+    if locks:
+        ts = locks[0].get("timestamp")
+        if ts:
+            try:
+                out["snap_at"] = datetime.datetime.fromisoformat(
+                    str(ts).replace("Z", "+00:00")).astimezone(_TZ8)
+            except Exception:
+                out["snap_at"] = None
+    log("项目方锁仓排名：全网 %s 个子网有 owner 锁仓（共 %s 个子网），SN%s 排名 %s"
+        % (out["count"], out["total"], sn, (me or {}).get("rank", "未上榜")))
+    return out
+
+
+def collect(cfg, sn, log=None, with_ratio=True, with_rank=True):
     """取该子网全部锁仓行 + 门槛，返回 dict；取数失败抛 RuntimeError（不臆测）。
 
     with_ratio=False 只跳过「owner 锁仓比例」那段额外取数（约 20 次请求），
     锁仓明细与门槛本身不受影响；比例取数失败不影响整份报告 ok。
+    with_rank=False 跳过「全网项目方锁仓排名」那段（约 5 次请求）。
     """
     log = log or (lambda s: None)
     P._CFG = cfg
@@ -461,6 +596,19 @@ def collect(cfg, sn, log=None, with_ratio=True):
                      "scanned": 0, "total_items": 0, "src_ok": False,
                      "note": f"比例取数失败：{e}"}
 
+    # 全网项目方锁仓排名（v1.30.82）：独立取数段，失败降级为「未获取」，不影响主体
+    rank = None
+    if with_rank:
+        try:
+            rank = owner_lock_ranking(cfg, sn, log)
+        except Exception as e:
+            log(f"项目方锁仓排名获取失败（不影响锁仓明细）：{e}")
+            # 降级字典必须与正常返回**同构**（字段齐全），否则调用方按正常结构
+            # 取字段会 KeyError——正常路径能跑、限流时才崩，是最难查的一类 bug。
+            rank = {"netuid": sn, "me": None, "ranked": [], "count": 0, "total": 0,
+                    "contest": 0, "sum_tao": 0.0, "snap_at": None,
+                    "note": f"排名取数失败：{e}"}
+
     return {
         "netuid": sn,
         "name": _name(sn),
@@ -482,6 +630,7 @@ def collect(cfg, sn, log=None, with_ratio=True):
         "owner_mass": owner_mass,
         "owner_conv": sum(r["conv"] for r in owner_rows),
         "owner_ratio": ratio,
+        "owner_rank": rank,
     }
 
 
@@ -523,6 +672,81 @@ def _fmt_ratio_block(d):
     return lines
 
 
+def _fmt_rank_block(d):
+    """全网项目方锁仓排名段（v1.30.82）。数据不足如实说缺什么，绝不编造名次。"""
+    r = d.get("owner_rank")
+    lines = []
+    if not r:
+        return lines
+    lines.append("【全网项目方锁仓排名】")
+    if r.get("note"):
+        lines.append(f"未获取：{r['note']}")
+        lines.append("")
+        return lines
+    me = r.get("me")
+    if not me:
+        lines.append(f"本子网 owner 无锁仓，不参与排名"
+                     f"（全网 {r.get('count', 0)} 个子网有 owner 锁仓，"
+                     f"其中 {r.get('contest', 0)} 个有第三方锁仓）")
+        lines.append("")
+        return lines
+
+    rank, of = me["rank"], me["of"]
+    pct = rank / float(of) * 100 if of else 0.0
+    if rank <= 3:
+        tier = "最重押注的第一梯队"
+    elif pct <= 10:
+        tier = "重押注阵营"
+    elif pct <= 30:
+        tier = "中上水平"
+    elif pct <= 60:
+        tier = "中等偏下"
+    else:
+        tier = "轻押注，靠后"
+
+    lines.append(f"排名：第 {rank} / {of} 名（{tier}）")
+    lines.append(f"owner 锁仓 {me['owner_tao']:,.2f} TAO"
+                 f"（{me['owner_alpha']:,.0f} α，{me['own_rows']} 行治理锁）")
+    lines.append(f"占全网 owner 锁仓总额的 {me['pct']:.2f}%"
+                 f"（全网合计 {r.get('sum_tao', 0):,.0f} TAO）")
+    if me.get("share") is not None:
+        lines.append(f"占本子网全部锁仓的 {me['share'] * 100:.2f}%"
+                     f"（本子网锁仓合计 {me['total_tao']:,.2f} TAO）")
+
+    # 与榜首 / 相邻名次的差距，给「差多少」而不是只给名次。
+    # 注意：不能拿 rank 当 ranked 的下标——rank 是全网名次，ranked 里不一定
+    # 每个名次都在（调用方可能只传了部分行），按下标取会 IndexError 或取错人。
+    by_rank = {x["rank"]: x for x in r["ranked"]}
+    top = by_rank.get(1)
+    if top and top["netuid"] != me["netuid"]:
+        ratio = (me["owner_tao"] / top["owner_tao"] * 100) if top["owner_tao"] else 0.0
+        tn = f"SN{top['netuid']} {top['name']}".strip()
+        lines.append(f"榜首：{tn} {top['owner_tao']:,.2f} TAO → 本子网为其 {ratio:.1f}%")
+    prev = by_rank.get(rank - 1)
+    if prev:
+        gap = prev["owner_tao"] - me["owner_tao"]
+        lines.append(f"落后上一名 SN{prev['netuid']} {gap:,.2f} TAO")
+    nxt = by_rank.get(rank + 1)
+    if nxt:
+        gap = me["owner_tao"] - nxt["owner_tao"]
+        lines.append(f"领先下一名 SN{nxt['netuid']} {gap:,.2f} TAO")
+
+    others = [x for x in r["ranked"] if not x["is_me"]][:5]
+    if others:
+        lines.append("前五名（不含本子网）：")
+        for x in others:
+            nm = f" {x['name']}" if x["name"] else ""
+            lines.append(f"  {x['rank']}. SN{x['netuid']}{nm}  {x['owner_tao']:,.2f} TAO"
+                         f" ｜ {x['pct']:.1f}%")
+    if not me["has_third"]:
+        lines.append("⚠️ 本子网无第三方锁仓：owner 虽排第 %s，但这条子网目前没有对手在争。"
+                     "这 %s 个里有 %s 个子网有人来争。" % (rank, of, r.get("contest", 0)))
+    lines.append("口径：按 amount_tao（锁仓折算 TAO）排名，不用 α——各子网 α 价格差几倍，"
+                 "直接比 α 不可比。owner 侧含治理锁 + 绑定 owner hotkey 的锁 + 协议锁。")
+    lines.append("")
+    return lines
+
+
 def format_report(d):
     """渲染纯模板文案（不调模型、不编造）。"""
     sn = d["netuid"]
@@ -542,6 +766,7 @@ def format_report(d):
         lines.append("⚠️ 无锁仓即无挑战；owner 也没自锁，属完全裸奔状态，任何人都可低成本发起。")
         lines.append("")
         lines.extend(_fmt_ratio_block(d))
+        lines.extend(_fmt_rank_block(d))
         lines.append(f"核实：https://taostats.io/subnets/{sn}")
         return "\n".join(lines)
 
@@ -597,6 +822,7 @@ def format_report(d):
         lines.append("")
 
     lines.extend(_fmt_ratio_block(d))
+    lines.extend(_fmt_rank_block(d))
 
     lines.append("【说明】")
     lines.append("发起时间为按 conviction 成熟度反推的估算值，非链上事件时间，误差约小时级。")
@@ -608,15 +834,16 @@ def format_report(d):
     return "\n".join(lines)
 
 
-def run_lock_report(cfg, sn, push=True, log=None, with_ratio=True):
+def run_lock_report(cfg, sn, push=True, log=None, with_ratio=True, with_rank=True):
     """主入口。sn 必填。取数失败返回 ok=False，绝不当成「无锁仓」。
 
     with_ratio=False：跳过 owner 锁仓比例那段约 20 次额外请求（锁仓明细照常）。
+    with_rank=False ：跳过全网项目方锁仓排名那段约 5 次请求。
     """
     log = log or (lambda s: None)
     P._CFG = cfg
     try:
-        d = collect(cfg, sn, log, with_ratio=with_ratio)
+        d = collect(cfg, sn, log, with_ratio=with_ratio, with_rank=with_rank)
         digest = format_report(d)
         title = f"🔒 SN{sn} 锁仓明细"
         log(f"锁仓明细查询完成：SN{sn} 共 {len(d['rows'])} 行（第三方 {len(d['third'])} 行）")

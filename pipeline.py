@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.79"
+__version__ = "1.30.80"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -6100,7 +6100,10 @@ if __name__ == "__main__":
             # （过滤 owner 自锁 + 过滤未达门槛），lock_report 不做任何过滤。
             import lock_report as LR
             push = not any(x.lower() in ("nopush", "--no-push") for x in args.extra)
-            rest = [x for x in args.extra if x.lower() not in ("nopush", "--no-push")]
+            # noratio（v1.30.80）：跳过 owner 锁仓比例那段约 20 次额外请求
+            with_ratio = not any(x.lower() in ("noratio", "--no-ratio") for x in args.extra)
+            rest = [x for x in args.extra
+                    if x.lower() not in ("nopush", "--no-push", "noratio", "--no-ratio")]
             sn = None
             for x in rest:
                 m = re.fullmatch(r"(?:sn)?(\d{1,4})", x, re.IGNORECASE)
@@ -6109,7 +6112,7 @@ if __name__ == "__main__":
                     break
             if sn is None:
                 raise RuntimeError("lock_report 需要指定子网编号，例如：python pipeline.py lock_report 43")
-            res = LR.run_lock_report(cfg, sn, push=push, log=log)
+            res = LR.run_lock_report(cfg, sn, push=push, log=log, with_ratio=with_ratio)
             if not res.get("ok"):
                 log("锁仓明细查询失败明细：%s" % res.get("error"))
         elif args.mode == "community_confirm":

@@ -12,6 +12,7 @@
   4) 缓存也没有 → run_challenge 返回 ok=False 且文案明示「失败≠无挑战」。
 不依赖真实 key 与网络：全部 mock。
 """
+import re
 import datetime
 import json
 import os
@@ -225,7 +226,9 @@ ck('r"(?:sn)?(\\d{1,4})"' in open("tg_listener.py", encoding="utf-8").read(),
    "TG 路由支持 /挑战 74 参数解析")
 
 # --- 10) 版本号与模块属性 ---
-ck(P.__version__ in ("1.30.60", "1.30.61", "1.30.62", "1.30.63", "1.30.64", "1.30.65", "1.30.66", "1.30.67", "1.30.68", "1.30.69", "1.30.70", "1.30.71", "1.30.72", "1.30.73", "1.30.74", "1.30.75", "1.30.76", "1.30.77"), "版本号 1.30.60+")
+def _ver_tuple(v):
+    return tuple(int(x) for x in re.split(r"[.\-]", v)[:3] if x.isdigit())
+ck(_ver_tuple(P.__version__) >= (1, 30, 60), "版本号 >= 1.30.60（当前 %s）" % P.__version__)
 
 print("PASS %d / %d" % (len(PASS), len(PASS) + len(FAIL)))
 for n in FAIL:

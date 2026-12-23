@@ -12,6 +12,7 @@
 
 关键：全部 mock 底层 _rows / load_names / 推送，绝不打真实 taostats API。
 """
+import re
 import datetime
 import sys
 
@@ -213,7 +214,8 @@ finally:
 src = open("pipeline.py", encoding="utf-8").read()
 check("pipeline choices 含 emission_rank", '"emission_rank"' in src)
 check("pipeline mode 分支", 'args.mode == "emission_rank"' in src)
-check("pipeline 版本", any(v in src for v in ('__version__ = "1.30.75"', '__version__ = "1.30.76"', '__version__ = "1.30.77"')))
+_ver = re.search(r'__version__ = "([\d.]+)"', src).group(1)
+check("pipeline 版本 >= 1.30.75", tuple(int(x) for x in _ver.split(".")) >= (1, 30, 75))
 tg = open("tg_listener.py", encoding="utf-8").read()
 check("TG 命令分派", 'cmd in ("排放榜", "排放排行", "排放排名", "emissionrank")' in tg)
 check("TG 传 mode", 'args = ["emission_rank"]' in tg)

@@ -157,22 +157,108 @@ def _is_bt_related(e, cfg=None):
                 or _key_author_hit(e, cfg))
 
 
-def extract_conflicts(digest):
-    """把正文里散落的「待人工确认」条目抽出来，集中成独立板块。
+# 旧口径（v1.30.85 及以前）：模型把「与历史结论冲突」写成 ⚠️待人工确认 行，抽出来置顶成专区。
+# v1.30.86 起改为「新消息直接替换旧结论 + 🔄 结论更新 留痕」，不再需要人工核验。
+# 这里只保留**防御性清洗**：模型偶尔还会吐出旧格式的挂起行，一律从正文剔除，
+# 不让「待人工确认 / 需核实」这类把问题推给人的表述出现在日报里。
+_LEGACY_HOLD_RE = re.compile(r"(待人工确认|需人工核对|待核实确认)")
 
-    返回 (去掉冲突行的正文, 冲突行列表)。这样 AI 就地标注的冲突不会再被长文淹没，
-    推送时置顶成一个「⚠️ 待人工确认」专区，用户一眼可见。
+
+def strip_legacy_holds(digest, log=print):
+    """删除旧口径残留的「⚠️待人工确认」挂起行（v1.30.86 新规则不再挂起）。
+
+    只删整行命中者，不误伤正在陈述事实的正文；删了就记日志，便于回看模型是否仍按旧规则输出。
+    """
+    if not digest:
+        return digest
+    kept, dropped = [], []
+    for ln in digest.splitlines():
+        if _LEGACY_HOLD_RE.search(ln) and ln.strip().startswith(("-", "*", "⚠️")):
+            dropped.append(ln.strip())
+            continue
+        kept.append(ln)
+    if dropped:
+        log("冲突口径清洗：删除 %d 处旧格式「待人工确认」挂起行（新规则改为直接替换）"
+            % len(dropped))
+    return "\n".join(kept)
+
+
+def extract_updates(digest):
+    """抽出正文里的「🔄 结论更新」小节，规范化后放回正文末尾。
+
+    返回 (去掉该节的正文, 更新行列表)。新规则下这里不再是「待核验清单」，
+    而是**变更留痕**：记下哪条旧结论被今日社区消息替换掉了，便于事后人工回看。
     """
     lines = (digest or "").splitlines()
-    conflicts = [ln.strip() for ln in lines if "待人工确认" in ln]
-    kept = [ln for ln in lines if "待人工确认" not in ln]
-    # 抽走条目后可能留下连续空行，压成单个空行
-    body = []
+    updates, kept, in_sec = [], [], False
+    for ln in lines:
+        s = ln.strip()
+        if re.match(r"^\*\*🔄", s):
+            in_sec = True
+            continue
+        if in_sec and re.match(r"^\*\*(🔥|🧩|👀|💡|📌|📢)", s):
+            in_sec = False
+        if in_sec:
+            if s:
+                updates.append(s)
+            continue
+        kept.append(ln)
+    # 顺带把散落在正文里的 🔄 行也收进来，避免同一事实出现两次
+    body2, loose = [], []
     for ln in kept:
+        if ln.strip().startswith(("-", "*")) and "🔄" in ln:
+            loose.append(ln.strip())
+            continue
+        body2.append(ln)
+    updates = loose + updates
+    # 压掉抽走内容后留下的连续空行
+    body = []
+    for ln in body2:
         if not ln.strip() and body and not body[-1].strip():
             continue
         body.append(ln)
-    return "\n".join(body).strip(), conflicts
+    return "\n".join(body).strip(), updates
+
+
+def truncation_report(digest):
+    """检测日报是否被模型 max_tokens 截断（v1.30.86 新增的硬闸门）。
+
+    背景（2026-12-29 实测）：模型输出触顶后会在半句话中间硬停，
+    形如末行「- **oli**：转推**bitts_io**，称其把**10」，没有「💡 一句话总结」，
+    却**照样通过**了 _looks_like_community_body 的 150 字 + 两个板块校验，
+    差点把残篇推给用户。
+
+    返回问题描述字符串；没问题返回 ""。判定三条，任一命中即算截断：
+      ① 末行以 `**` 结尾（加粗没闭合，典型硬停位置）；
+      ② 正文有奇数个 `**`（加粗标记不成对）；
+      ③ 四个主板块（热点/子网动态/人物与观点/一句话总结）缺任意一个。
+    """
+    s = (digest or "").strip()
+    if not s:
+        return "正文为空"
+    lines = [ln for ln in s.splitlines() if ln.strip()]
+    last = lines[-1].strip() if lines else ""
+    if last.endswith("**") or last.endswith("*"):
+        return "末行停在未闭合的加粗标记上（疑似输出触顶硬截断）：%s" % last[-40:]
+    if s.count("**") % 2:
+        return "加粗标记不成对（%d 个 **），正文可能被截断" % s.count("**")
+    marks = ("社区热点", "子网动态", "人物与观点", "一句话总结")
+    missing = [m for m in marks if m not in s]
+    if missing:
+        return "缺少板块：%s（输出很可能触顶，结论没写完）" % "、".join(missing)
+    return ""
+
+
+def build_updates_section(updates):
+    """把「🔄 结论更新」渲染成正文末尾的独立小节（飞书/TG 通用）。"""
+    lines = []
+    for u in updates:
+        u = u.strip().lstrip("-").strip()
+        if u and not u.startswith("🔄"):
+            u = "🔄 " + u
+        lines.append("- " + u)
+    header = "**🔄 结论更新（今日消息替换旧结论，共 %d 处）**\n" % len(lines)
+    return header + "\n".join(lines)
 
 
 # 模型（尤其 kimi-k3.1-pro）偶尔把 planning/思考过程当正文吐出来，
@@ -184,7 +270,7 @@ _THINK_MARKERS = (
     "严格遵循以下", "构建报告", "开始生成", "思考过程",
 )
 # 正文章节标题（不含 ⚠️ 冲突专区——它在最前面，若算进来思考段就删不掉了）
-_REAL_SECTION_RE = re.compile(r"^\*\*(🔥|🧩|👀|💡|📌|📢)")
+_REAL_SECTION_RE = re.compile(r"^\*\*(🔥|🧩|👀|💡|📌|📢|🔄)")
 
 
 def _looks_like_community_body(text):
@@ -202,9 +288,12 @@ def _looks_like_community_body(text):
 
 
 def _community_retry_prompt(system_prompt):
-    return (system_prompt + "\n\n【上一轮没有输出完整日报正文，只输出了说明或残篇】"
-            "这次必须直接输出四个小节的完整社区日报正文（🔥 社区热点 / 🧩 子网动态 / "
-            "👀 人物与观点 / 💡 一句话总结），不要写任何「我已梳理」「开始构建」之类的操作说明。")
+    return (system_prompt + "\n\n【上一轮输出不完整：可能是元说明/残篇，也可能是字数超限被中途截断】"
+            "这次必须**一次性写完**四个小节（🔥 社区热点 / 🧩 子网动态 / 👀 人物与观点 / "
+            "💡 一句话总结），有新旧结论替换时再加 **🔄 结论更新**。"
+            "**严格遵守 3000 字上限**：超了就砍「人物与观点」里的低信息量条目，"
+            "但「💡 一句话总结」「🔄 结论更新」必须写完整。"
+            "不要写任何「我已梳理」「开始构建」之类的操作说明。")
 
 
 def strip_thinking_preamble(digest, log=print):
@@ -306,20 +395,19 @@ def strip_name_dump(digest, log=print):
 
 
 def build_conflict_section(conflicts, confirms=None):
-    """把冲突条目拼成置顶的醒目专区（飞书/TG 通用，标题加粗）。
+    """旧口径的「⚠️ 待人工确认」专区渲染（仅确认版重推历史日报时用）。
 
-    AI 按提示词输出结构化格式：
-        ⚠️待人工确认｜SN编号 子网名｜社区：<...>｜档案：<...>｜冲突：<...>
-    这里解析成逐字段的多行板块，让「哪个子网/社区说啥/档案记啥/矛盾在哪」一眼可见。
-    旧格式（无 ｜ 分隔）降级为原样列出，不丢内容。
+    v1.30.86 起日报**不再**产出这种挂起专区，新规则是「新消息直接替换旧结论 +
+    🔄 结论更新 留痕」。此函数保留只为兼容 2026-12-29 之前已落盘的历史日报——
+    那些日报的 sidecar 里还存着挂起行，人工确认后仍可重推确认版，不破坏历史。
 
+    AI 结构化格式：⚠️待人工确认｜SN编号 子网名｜社区：<...>｜档案：<...>｜冲突：<...>
     confirms: 可选 {sn(int): {status, note, at}}，来自子网档案的人工确认。
-    有确认的冲突在末尾追加「✅ 人工已核实 / ❌ 人工已推翻 + 批注」，供确认版重推。
     """
     confirms = confirms or {}
     n_confirmed = sum(1 for k, v in confirms.items() if v.get("status") == "confirmed")
     n_refuted = sum(1 for k, v in confirms.items() if v.get("status") == "refuted")
-    title_bits = ["%d 处 · 社区消息与历史档案结论冲突" % len(conflicts)]
+    title_bits = ["%d 处 · 社区消息与历史档案结论冲突（旧口径）" % len(conflicts)]
     n_done = n_confirmed + n_refuted
     if n_done and n_done >= len(conflicts):
         label = "✅ 冲突已人工确认"
@@ -330,7 +418,7 @@ def build_conflict_section(conflicts, confirms=None):
                           % (n_done, n_confirmed, n_refuted))
     else:
         label = "⚠️ 待人工确认"
-        title_bits.append("请核对后再采信")
+        title_bits.append("请核对后再采信（历史日报，按旧口径渲染）")
     header = "**%s（%s）**\n\n" % (label, "，".join(title_bits))
     blocks = []
     for i, c in enumerate(conflicts, 1):
@@ -378,7 +466,7 @@ def build_conflict_section(conflicts, confirms=None):
 
 
 def conflicts_all_confirmed(flags, confirms):
-    """冲突专区里点名的 SN 是否全部已有人工确认（决定标题是否还打「待核对」）。"""
+    """旧口径辅助：冲突专区里点名的 SN 是否全部已有人工确认（仅历史确认版重推用）。"""
     if not flags or not confirms:
         return False
     sns = []
@@ -449,24 +537,23 @@ COMMUNITY_SYSTEM_PROMPT = (
     "其**实质动态归入「🧩 子网动态」**，人物节点名时按显示名写但不逐个凑数；"
     "纯表情/附和/例行播报按上面的归并说明处理，绝不堆成人名串。\n"
     "**💡 一句话总结**（当天社区情绪与主线，一句收束）\n"
+    "**🔄 结论更新**（仅当今日社区消息推翻/更新了历史档案或投研结论时才写，每行一条替换记录；"
+    "没有就整节省略）\n"
     "\n"
-    "【交叉核对：发现矛盾必须标出来，交人工确认（格式严格）】\n"
+    "【新旧冲突：新消息直接替换旧结论，不再挂「待人工确认」（v1.30.86）】\n"
     "- 输入里若附了「历史档案 / 投研结论」参考块，那是**历史快照，可能过时或被推翻**。\n"
     "- 当今日社区消息与历史结论**明显矛盾**（例如历史写「未回购/未上线」，今日多人称已回购/已上线），"
-    "必须在该条后写冲突标记，**严格按下面固定格式**（用全角｜分隔，四项一个都不能少、顺序不能变）：\n"
-    "  ⚠️待人工确认｜SN编号 子网名｜社区：<今日社区到底说了什么，含关键数字/主体/来源>｜"
-    "档案：<档案或投研的记录日期 + 原话结论，如「2026-11-19 投研：收入为团队自报、无链上证据」>｜"
-    "冲突：<一句话点明两边到底哪里对不上>\n"
-    "  示例：⚠️待人工确认｜SN55 NIOME｜社区：taoscale 称自 2 月累计收入 $120,000｜"
-    "档案：2026-11-19 投研：该数字为团队自报、无第三方或链上证据｜"
-    "冲突：社区引用的收入数字可信度与档案记录不一致，需核实是否有链上/审计支撑\n"
-    "- **SN 编号和子网名必须写**（从输入对照取，查不到就只写编号）；社区/档案/冲突三项内容都要具体，"
-    "禁止只写「存在冲突」这种空话。把冲突并列写出，不要二选一、不要静默采信任何一边。\n"
-    "- **已人工裁决的冲突不再重复挂起（v1.30.2）**：输入里若附了「已人工裁决的历史冲突」段，"
-    "里面列的 SN 都是人工已下结论的——今日即便又出现相同说法，**禁止**再给它们标"
-    "「⚠️待人工确认」冲突标记（同一冲突不重复挂起）。确需提及就按人工批注口径带一句"
-    "「（该说法已于<日期>经人工核实/推翻）」。只有段里没列过的新冲突才按上面的格式标。\n"
-    "- 没有矛盾就不要硬标；正常的、无历史对照的消息不加此标记。\n"
+    "**一律以今日社区消息为准**：正文直接按新说法写，旧的档案结论不再并列、不再保留。"
+    "**禁止**写「⚠️待人工确认」「需核实」「社区与档案冲突」这类把问题丢给人的表述——"
+    "日报只负责反映最新情况，不做核验。\n"
+    "- 但每一次替换**必须在日报里留一行反馈**，让人能看出「哪条旧结论被换掉了」。"
+    "格式固定为 `- 🔄 **SN编号 子网名** 更新：原「<旧结论>」→ 现「<新说法>」（<日期/来源>）`，"
+    "**统一集中在正文末尾的 `**🔄 结论更新**` 小节**，不散落在正文里。\n"
+    "  示例：- 🔄 **SN55 NIOME** 更新：原「收入为团队自报、无链上证据」（2026-11-19 投研）→ "
+    "现「taoscale 称自 2 月累计收入 $120,000」（社区，2026-12-22）\n"
+    "- 这一节是**变更留痕**，不是冲突挂起：只写「改了什么」，不写「请核对」。"
+    "没有新旧矛盾就整节省略，一个字都不许凑。\n"
+    "- 同一子网当日出现多次替换的，合并成一行写最新一次，不重复列。\n"
     "\n"
     "【语言铁律：输出必须是中文，禁止照抄英文原句（v1.30.12 硬性）】\n"
     "- **只有这些可以保留英文**：SN 编号、子网名/项目名（Engy、Lium、Chutes…）、"
@@ -506,8 +593,10 @@ COMMUNITY_SYSTEM_PROMPT = (
     "- 关键主体 **加粗**：人物、**SN编号/子网名**、代币、事件、关键数字。\n"
     "- emoji 标程度：🔥 热点、✅ 落地、⚠️ 风险/待确认、📌 关注、❌ 利空。\n"
     "- 每条单独成行用 - 项目符号，小节间空行，适合手机端；不用 # 标题、不用 > 引用。\n"
-    "- **字数上限 3000 字**（含标点），优先保证「有动态且与 Bittensor 相关」的人物与 const 消息齐全；"
-    "人太多写不下时用归并说明收尾，**不许为凑齐人名把名字串成一行、也不许截半个人名**。"
+    "- **字数上限 3000 字（硬性，含标点）**：写之前先估总量，超了就先砍「人物与观点」里的"
+    "低信息量条目（依次砍：仅附和→仅转推无观点→例行播报），**不许砍「💡 一句话总结」和"
+    "「🔄 结论更新」**——这两节必须留到最后。人太多写不下时用归并说明收尾，"
+    "**不许为凑齐人名把名字串成一行、也不许截半个人名**。"
     "只有上限没有下限：消息少就少写，简洁+信息全=合格。\n"
     "- 禁止废话：不写「此外」「总体来看」「可以看出」「值得一提的是」这类填充词；"
     "不复述已说过的事实；不解释自己为什么这么写；一条只说一件事。\n"
@@ -848,13 +937,14 @@ def build_input(payload, cfg=None):
             fake = [("", "", "", "SN%d" % s) for s in ordered[:8]]
             ref = P.build_research_ref_block(cfg or P._CFG or {}, fake, day_str=payload.get("day"))
         if ref:
-            lines.append("\n===== 历史档案/投研参考（历史快照，可能过时；与今日矛盾要标⚠️待人工确认）=====\n" + ref)
+            lines.append("\n===== 历史档案/投研参考（历史快照，可能过时；与今日矛盾时**以今日为准、"
+                         "并在末尾 🔄 结论更新 小节留痕**）=====\n" + ref)
     except Exception as e:
         pass
 
-    # v1.30.2：注入「已人工裁决的冲突」。此前模型只看历史快照，不知道哪个冲突
-    # 已经被人工核实/推翻，于是每次重跑都把同一个冲突重新标成⚠️待人工确认
-    # （SN55 收入数字反复提示）。这里把结论喂进去，让模型从源头不再重复挂起。
+    # v1.30.2 注入、v1.30.86 改口径：过去人工裁决过的结论，现在作为「旧结论」基线喂进去。
+    # 作用变了——不再是「禁止重复挂起待确认」，而是让模型知道旧口径是什么，
+    # 今日社区一旦出现不同说法，就按新口径直接替换，并在末尾 🔄 结论更新 记一行。
     try:
         import subnet_archive as SA
         cf_all = SA.get_all_confirms(cfg or {})
@@ -863,18 +953,19 @@ def build_input(payload, cfg=None):
             cflines = []
             for sn in sorted(cf_all):
                 for cf in cf_all[sn]:
-                    tag = "✅ 人工已核实" if cf.get("status") == "confirmed" else "❌ 人工已推翻"
+                    tag = "✅ 人工曾核实" if cf.get("status") == "confirmed" else "❌ 人工曾推翻"
                     nm = snames.get(sn, "")
                     cflines.append("- SN%d%s · %s · %s：%s" % (
                         sn, (" " + nm) if nm else "", tag, cf.get("at") or "—",
                         (cf.get("note") or "（无批注）")[:160]))
             if cflines:
-                lines.append("\n===== 已人工裁决的历史冲突（禁止再标⚠️待人工确认）=====\n"
+                lines.append("\n===== 历史人工结论（旧口径基线）=====\n"
                              + "\n".join(cflines)
-                             + "\n**规则**：以上冲突均已有人工结论。今日社区消息即便再次出现相同说法，"
-                             "也**禁止**再写成「⚠️待人工确认」或「需核实」的冲突标记——"
-                             "同一冲突不重复挂起。若确需提及，按人工批注口径带一句"
-                             "「（该说法已于<日期>经人工核实/推翻）」即可。")
+                             + "\n**规则**：以上是过去的结论基线。今日社区消息若与之不符，"
+                             "**直接按今日说法写**，并在正文末尾 `**🔄 结论更新**` 小节留一行"
+                             "「原「<旧结论>」→ 现「<今日说法>」」。"
+                             "**禁止**写「⚠️待人工确认」「需核实」这类挂起表述——"
+                             "日报不做核验，只记替换。今日说法与基线一致的，不必写更新行。")
     except Exception:
         pass
 
@@ -1018,6 +1109,20 @@ def run_community_day(cfg, day_str, log=print, push=True):
     # 「必读重点/人物观点/其他细节」板块规范化，会把社区日报的「社区热点/子网动态」改写掉。
     # 社区日报用自己的提示词控结构，只做基础清洗。
     digest = P.sanitize_digest(digest)
+    # 截断闸门（v1.30.86）：模型输出触顶时会在半句话中间硬停，而旧的正文闸门
+    # 只看「≥150 字 + 两个板块」，拦不住（2026-12-29 实测末行停在「称其把**10」，
+    # 缺「一句话总结」却照样过闸）。这里用末行闭合 + 板块齐全双重判定，
+    # 命中就走「压缩重写」重试，仍残就拒绝推送，绝不把残篇发给用户。
+    _tr = truncation_report(digest)
+    if _tr:
+        log("社区日报截断闸门：%s，改为压缩重写重试一次…" % _tr)
+        digest = P.call_llm(gen_cfg, text_block,
+                            system_prompt=_community_retry_prompt(COMMUNITY_SYSTEM_PROMPT))
+        digest = P.sanitize_digest(digest)
+        _tr2 = truncation_report(digest)
+        if _tr2:
+            raise RuntimeError("社区日报模型连续两次输出被截断（%s），拒绝推送（保留上次报告）" % _tr2)
+        log("社区日报截断闸门：重试后正文完整（%d 字）" % len(re.sub(r"\s", "", digest)))
     # 兜底：清理模型在字数压力下吐出的「人名堆砌串」（无观点的纯名字列表）
     digest = strip_name_dump(digest, log=log)
     # 兜底：检测并翻译照抄的整句英文（社区日报不经过 polish_digest，没有校对轮）
@@ -1031,28 +1136,25 @@ def run_community_day(cfg, day_str, log=print, push=True):
     # 最后一道闸门：清洗链（尤其翻译轮）也可能把完整日报翻成残篇，落盘/推送前必须校验。
     if not _looks_like_community_body(digest):
         raise RuntimeError("社区日报清洗后正文不完整（不足 150 字或板块缺失），拒绝落盘/推送，保留上次报告")
+    _tr3 = truncation_report(digest)
+    if _tr3:
+        raise RuntimeError("社区日报清洗后疑似被截断（%s），拒绝落盘/推送，保留上次报告" % _tr3)
 
-    # 3) 交叉核对：把散落在正文各处的「待人工确认」抽出来，置顶成独立专区。
-    #    之前只在顶部写一句泛泛提示、冲突仍埋在长文条目里，群里根本看不见；
-    #    现在正文里的冲突行被移走、集中进「⚠️ 待人工确认」专区，一眼可见。
-    flags = [ln.strip() for ln in (digest or "").splitlines() if "待人工确认" in ln]
-    # 关键：读档案里**此前已人工确认**的结论一并渲染。否则用户确认过的冲突，
-    # 下次重跑社区日报又会从零标成「待人工确认」（2026-11-22 SN55 踩过这个坑）。
-    confirms = {}
-    try:
-        import subnet_archive as SA
-        confirms = SA.get_community_confirms(cfg, day_str) or {}
-    except Exception as e:
-        log("读取档案人工确认失败（不影响生成）：%s" % e)
-    if flags:
-        log("⚠️⚠️ 社区日报交叉核对：%d 处「待人工确认」（社区消息与历史结论冲突）：%s"
-            % (len(flags), " | ".join(flags[:5])))
-        if confirms:
-            log("   其中 %d 个 SN 此前已人工确认，专区将直接标注核实/推翻结论" % len(confirms))
-        body, _ = extract_conflicts(digest)
-        digest = build_conflict_section(flags, confirms=confirms) + "\n\n" + body
+    # 3) 新旧结论处理（v1.30.86 改口径）：不再「挂起待人工确认」，改为
+    #    **新消息直接替换旧结论** + 正文末尾「🔄 结论更新」留痕。
+    #    这里做两件代码层兜底（不依赖模型自觉）：
+    #    ① 删掉模型仍按旧提示词吐出的「⚠️待人工确认」挂起行，绝不让它进日报；
+    #    ② 把散落的 🔄 行统一收拢到正文末尾独立小节，方便事后人工回看哪条被改过。
+    digest = strip_legacy_holds(digest, log=log)
+    body, updates = extract_updates(digest)
+    if updates:
+        log("🔄 结论更新：%d 处旧结论被今日消息替换，已在正文末尾留痕：%s"
+            % (len(updates), " | ".join(u[:40] for u in updates[:5])))
+        digest = body + "\n\n" + build_updates_section(updates)
     else:
-        log("✅ 社区日报交叉核对通过（未发现与历史结论的明显冲突）")
+        log("✅ 今日无新旧结论替换（未发现推翻历史结论的消息）")
+    flags = []          # 旧口径变量，保留给下方推送标题分支做兼容
+    confirms = {}
 
     # 4) 落盘（与 DC 日报分开命名）
     out_dir = _out_dir(cfg)
@@ -1060,14 +1162,14 @@ def run_community_day(cfg, day_str, log=print, push=True):
     dp = os.path.join(out_dir, "community_%s.digest.txt" % day_str)
     with open(dp, "w", encoding="utf-8") as f:
         f.write(digest.strip())
-    # 原始冲突行存 sidecar：确认版重推时据此重渲染专区（带人工确认状态），
-    # 不必重新调 AI / 重新取数，避免确认内容对不上或被改写。
+    # 原始更新行存 sidecar：确认版重推时据此重渲染，不必重新调 AI / 重新取数。
     cp = os.path.join(out_dir, "community_%s.conflicts.json" % day_str)
     try:
         with open(cp, "w", encoding="utf-8") as f:
-            json.dump({"day": day_str, "conflicts": flags}, f, ensure_ascii=False, indent=1)
+            json.dump({"day": day_str, "updates": updates, "conflicts": []},
+                      f, ensure_ascii=False, indent=1)
     except Exception as e:
-        log("冲突 sidecar 写入失败（不影响推送）：%s" % e)
+        log("更新留痕 sidecar 写入失败（不影响推送）：%s" % e)
 
     # 4b) 按 SN 落进各子网档案的 community_digests[]（供投研回看社区线索）。
     #     与 reports[]（投研结论）分开存，投研侧用独立段落读取并要求交叉核对。
@@ -1093,18 +1195,16 @@ def run_community_day(cfg, day_str, log=print, push=True):
     except Exception as e:
         log("社区日报落档跳过（不影响推送）：%s" % e)
 
-    # 5) 双推
+    # 5) 双推（v1.30.86：不再打「待人工核对」标，改为有更新时标注替换数量）
     title = "🌐 Bittensor 社区消息日报（dtt版）· %s（%s）" % (day_str, day_label)
-    all_confirmed = conflicts_all_confirmed(flags, confirms)
-    if flags:
-        title += " ✅人工已确认" if all_confirmed else " ⚠️待人工核对"
+    if updates:
+        title += " 🔄%d处结论更新" % len(updates)
     # 头部范围用本次 dtt 取数的真实边界（所选日 00:00 → 当前触发时刻），
     # 不能让推送层按标题日期去查 DC 日报的边界（v1.30.1 修复）。
     rng = P.bounds_range_text(payload.get("bounds"))
     if push:
-        log("社区日报推送：飞书 + TG%s（覆盖 %s）"
-            % ("（标题已打待核对标记）" if flags and not all_confirmed
-               else "（标题标注人工已确认）" if all_confirmed else "", rng or "未记录"))
+        log("社区日报推送：飞书 + TG（%s；覆盖 %s）"
+            % ("含 %d 处结论更新" % len(updates) if updates else "无结论更新", rng or "未记录"))
         try:
             P.push_feishu(cfg, title, digest, range_text=rng)
         except Exception as e:
@@ -1115,17 +1215,16 @@ def run_community_day(cfg, day_str, log=print, push=True):
             log("社区日报 TG 推送失败：%s" % e)
 
     return {"ok": True, "day": day_str, "digest": digest, "sn": sns,
-            "flags": len(flags), "path": dp, "archived_sn": archived,
+            "updates": len(updates), "flags": 0, "path": dp, "archived_sn": archived,
             "total": payload.get("stats", {}).get("total", 0)}
 
 
 def push_confirmed_version(cfg, day_str, log=print, push=True):
-    """按档案里的人工确认，重建某日社区日报的专区并重推「确认版」。
+    """旧口径（v1.30.85 及以前）日报的「确认版重推」，仅为历史日报兼容保留。
 
-    不重新调 AI、不重新取数——用 sidecar 里保存的原始冲突行 + 档案确认状态，
-    重渲染专区替换掉落盘 digest 的旧专区，再双推。这样确认内容不会被 AI 改写。
-
-    返回 {ok, day, confirmed_count, path, digest}；无冲突或无确认时 ok=False 并给 reason。
+    v1.30.86 起社区日报不再产出「待人工确认」专区，新日报走「🔄 结论更新」留痕，
+    不需要也不支持确认版。此函数只服务 2026-12-29 前已落盘、仍带挂起行的旧日报：
+    用 sidecar 里的原始冲突行 + 档案确认状态重渲染专区，再双推。
     """
     import pipeline as P
     import subnet_archive as SA
@@ -1149,7 +1248,9 @@ def push_confirmed_version(cfg, day_str, log=print, push=True):
         # 兼容旧日报（sidecar 之前生成的）：从落盘文本里反推冲突行
         conflicts = [ln.strip() for ln in digest.splitlines() if "待人工确认" in ln]
     if not conflicts:
-        return {"ok": False, "reason": "%s 没有待人工确认的条目，无需确认版" % day_str}
+        return {"ok": False,
+                "reason": "%s 没有待人工确认的条目（v1.30.86 起新日报已改为「新消息直接替换旧结论 + "
+                          "🔄 结论更新留痕」，无需确认版；此命令只对旧日报有效）" % day_str}
 
     confirms = SA.get_community_confirms(cfg, day_str)
     confirmed_count = len(confirms)

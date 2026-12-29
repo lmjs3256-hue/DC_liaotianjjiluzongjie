@@ -50,7 +50,7 @@ blk = SR._community_block(arc_confirmed, limit=4)
 ck("✅ 人工已核实" in blk, "投研线索块含已核实标记")
 ck("❌ 人工已推翻" in blk, "投研线索块含已推翻标记")
 ck("以原始报告为准" in blk, "投研线索块带上人工批注")
-ck("禁止" in blk and "待人工确认" in blk, "投研规则明令禁止重复标待确认",
+ck("禁止" in blk and "待人工确认" in blk, "投研规则明令禁止挂起（v1.30.86 口径）",
    blk.split("**使用规则**")[-1][:80])
 ck("已人工确认的线索" in blk, "投研规则点名已确认条目")
 ck("未确认的传闻" in blk, "未确认线索仍保留")
@@ -61,12 +61,12 @@ arc_plain = {"sn": 1, "community_digests": [
 blk2 = SR._community_block(arc_plain)
 ck("✅ 人工已核实" not in blk2 and "已人工确认的线索" not in blk2,
    "无确认时不注入已确认段")
-ck("必须在报告里并列写出" in blk2, "无确认时原冲突规则仍在")
+ck("以链上/数据站/官方为准直接写" in blk2, "无确认时冲突规则仍生效（改以链上为准）")
 
 # ---- 3. 投研全局提示词含「不再重复挂起」规则 ----
 import inspect
 src = inspect.getsource(SR)
-ck("已人工裁决的冲突不再重复挂起" in src, "投研提示词含不重复挂起规则")
+ck("已人工裁决的冲突不再重复挂起" in src, "投研提示词含统一冲突口径（v1.30.86）")
 
 # ---- 4. SA.get_all_confirms：跨日期 + 指定SN ----
 tmp = tempfile.mkdtemp(prefix="cfm_")
@@ -106,15 +106,15 @@ payload = {"day": "2026-11-23", "events": [
      "platform": "twitter", "occurredAt": 1795400000000}]}
 try:
     text, sns, _ex = CD.build_input(payload, {})
-    ck("已人工裁决的历史冲突" in text, "社区日报输入含已确认冲突段")
-    ck("✅ 人工已核实" in text, "社区日报输入含已核实标记")
+    ck("历史人工结论（旧口径基线）" in text, "社区日报输入含历史结论基线段")
+    ck("✅ 人工曾核实" in text, "社区日报输入含曾核实标记（v1.30.86 改名）")
     ck("以原始报告为准" in text, "社区日报输入带人工批注")
-    ck("禁止" in text and "再写成" in text, "社区日报输入规则禁止重复标")
+    ck("禁止" in text and "待人工确认" in text, "社区日报输入规则禁止挂起")
 finally:
     SA.get_all_confirms = _orig
 
 src2 = inspect.getsource(CD)
-ck("已人工裁决的冲突不再重复挂起" in src2, "社区日报提示词含不重复挂起规则")
+ck("更有新旧结论处理" in src2 or "新消息直接替换旧结论" in src2, "社区日报提示词含替换留痕规则")
 
 print("\n=== 结果：%d 通过 / %d 失败 ===" % (len(PASS), len(FAIL)))
 if FAIL:

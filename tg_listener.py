@@ -1422,9 +1422,10 @@ def _daily_receipt(out, args):
             receipt = "🌐 社区日报已生成：当日无命中消息（空报告，未推送正文）"
         else:
             receipt = "🌐 社区日报流程已结束（详情见群内推送或 run.log）"
-        mf = re.search(r"社区日报交叉核对：\s*(\d+)\s*处「待人工确认」", out)
-        if mf:
-            receipt += "\n⚠️ 含 %s 处「待人工确认」，请核对正文后再采信" % mf.group(1)
+        mu = re.search(r"🔄 结论更新：\s*(\d+)\s*处旧结论被今日消息替换", out)
+        if mu:
+            receipt += ("\n🔄 含 %s 处旧结论被替换（正文末尾已留痕，如有错误请直接反馈修正）"
+                        % mu.group(1))
         return receipt
 
     if kind == "tg_group":

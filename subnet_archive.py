@@ -838,7 +838,7 @@ def build_md(arc, max_lines_per_day=400):
     if cd:
         lines += ["## 🌐 社区消息线索（dtt 关键词监控，未经证实）", "",
                   "> 来自 Twitter/X · Telegram · Discord 的公开讨论，**是线索不是证据**："
-                  "传闻/喊单/爆料混在其中，投研引用时须与链上/数据站交叉核对，冲突标「待人工确认」。", ""]
+                  "传闻/喊单/爆料混在其中，投研引用时须与链上/数据站交叉核对，冲突以链上/数据站为准、不再挂「待人工确认」。", ""]
         for c in cd[:20]:
             plats = "、".join(c.get("platforms") or []) or "多平台"
             lines.append("### %s · %s" % (c.get("date") or "—", plats))
@@ -1022,7 +1022,7 @@ def attach_community_digest(cfg, day, sn, excerpt, platforms=None, source_file="
 
     与 `reports[]`（投研研究结论）刻意分开：社区消息是**未经证实的公开传闻/爆料**，
     性质不同，不能混进「此前投研结论」里被当成研究判断引用。投研侧单独读本字段，
-    并强制标注「社区线索、不可当证据、冲突待人工确认」。
+    并强制标注「社区线索、不可当证据、冲突时以链上/数据站为准」。
 
     - 同一 (date, sn) 只保留一条，重跑覆盖；
     - excerpt 只留该子网的片段（不是整篇日报），避免一个子网塞进全部内容；

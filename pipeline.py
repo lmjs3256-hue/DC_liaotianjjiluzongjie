@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.88"
+__version__ = "1.30.89"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -2775,6 +2775,14 @@ def sanitize_chat(text):
     txt = dedupe_bullets(txt)
     return _tidy_layout(txt)
 
+class _GiveUpError(RuntimeError):
+    """不可重试的判定性失败：重试必然复现，应立即把控制权交回上层。
+
+    典型场景：推理模型把 max_tokens 全花在思考上、正文为空，且降档+扩容的自救
+    额度已用完。这类失败在同一参数组合下是确定性的，外层 tries 再重试纯属烧预算。
+    """
+
+
 def call_llm(cfg, text_block, system_prompt=None, tries=3, budget=None):
     """调用任意 OpenAI 兼容的 /chat/completions 接口。
 
@@ -2784,11 +2792,23 @@ def call_llm(cfg, text_block, system_prompt=None, tries=3, budget=None):
       deepseek_total_budget    所有尝试合计的时间预算（秒），默认 240
       deepseek_max_tokens      输出上限（推理模型要留足思考空间）
       deepseek_extra_params    额外请求体，原样合并（如 {"enable_thinking": false}）
+      deepseek_reasoning_effort 思考强度（low/medium/high），不配则用网关默认
 
     为什么要「总预算」而不是只设单次超时：单次 300 秒 × 3 次 = 最坏 15 分钟。
     2026-11-10 实测就是撞上这个 —— 远端两次 WinError 10054，一次卡满 205 秒，
     用户等一个「105」等了 9 分 51 秒。现在每次尝试的超时取
     min(单次超时, 剩余预算)，预算用完就带着已有错误抛出，由上层降级。
+
+    思考量自适应（v1.30.89）：kimi-k3.1-pro 这类推理模型的思考量**没有上界**，
+    实测同一份 430 条消息的日报 prompt，思考在 2684~24468 tokens 之间大幅波动。
+    只把 max_tokens 抬到 16000 并不够——思考一旦吃满 16000，正文一个字都出不来
+    （finish_reason=length、content 为空）；抬到 64000 下次仍可能被吃满。
+    所以这里做三件事：
+      ① 首次尝试就用 cfg 指定的 reasoning_effort（默认配 low），从源头把思考量压下来；
+      ② 一旦遇到「思考吃满、正文为空」，自动提高 reasoning_effort 一档并放大
+         max_tokens 重试——宁可多等几十秒也要出稿，而不是整份日报失败；
+      ③ 若网关不支持 reasoning_effort（返回 4xx 提到 reasoning），自动剥掉该参数，
+         退回纯 max_tokens 策略，不因一个可选参数把主体功能搞挂。
     """
     api_key = cfg["deepseek_api_key"]
     base = cfg.get("deepseek_base_url", "https://api.deepseek.com/v1").rstrip("/")
@@ -2818,6 +2838,16 @@ def call_llm(cfg, text_block, system_prompt=None, tries=3, budget=None):
     extra = cfg.get("deepseek_extra_params")
     if isinstance(extra, dict):
         payload.update(extra)
+    # v1.30.89：思考强度。推理模型的思考量没有上界，实测同一份日报 prompt 思考
+    # 在 2684~24468 tokens 之间波动；网关默认档会一路吃到把 max_tokens 花光。
+    # 配 low 能稳定把思考压到 ~3k，45 秒出稿；不配则沿用网关默认（行为不变）。
+    _effort_ladder = ["low", "medium", "high"]
+    _effort = str(cfg.get("deepseek_reasoning_effort") or "").strip().lower()
+    if _effort in _effort_ladder:
+        payload["reasoning_effort"] = _effort
+    else:
+        _effort = ""
+    _heal_round = 0     # 思考吃满后的自救次数（封顶 2 次，见下方空正文分支）
     body = json.dumps(payload).encode("utf-8")
     # v1.30.87：可被网关拒绝、需要逐层剥离的参数。中转网关会随时收紧对某些参数的
     # 限制，且同类错误可能连环出现（temperature 被拒 → 去掉后 thinking 又被拒），
@@ -2858,11 +2888,37 @@ def call_llm(cfg, text_block, system_prompt=None, tries=3, budget=None):
             if not content:
                 # 推理模型常见坑：思考把 max_tokens 吃光，正文被截成空串。
                 reasoning = msg.get("reasoning_content") or ""
-                raise RuntimeError(
+                last = (
                     "%s 返回空正文（finish_reason=%s，思考 %d 字符，输出 %s tokens）；"
                     "多半是 deepseek_max_tokens 不够，或模型在思考阶段被截断"
                     % (model, choice.get("finish_reason"), len(reasoning),
                        usage.get("completion_tokens", "?")))
+                # v1.30.89：思考吃满导致空正文时的自救（本类失败的唯一有效解）。
+                # 单纯抬 max_tokens 治不了根——思考量没有上界，抬到多少就可能吃满多少
+                # （实测 16000 吃满；同一 prompt 不作处理时思考跑到 24468，64000 也会被吃）。
+                # 正确做法是双管：
+                #   ① 把思考强度往**下**压（吃满说明想太多了，不是想得不够）；
+                #   ② 同时把 max_tokens 翻倍，给正文留出确定的空间。
+                # 两个动作都做，任一生效即可出稿；最多自救 2 次，不会无限放大。
+                if _heal_round < 2:
+                    _heal_round += 1
+                    if _effort in _effort_ladder:
+                        _idx = _effort_ladder.index(_effort)
+                        if _idx > 0:                      # 先降一档思考强度
+                            _effort = _effort_ladder[_idx - 1]
+                            payload["reasoning_effort"] = _effort
+                    payload["max_tokens"] = int(payload["max_tokens"]) * 2
+                    body = json.dumps(payload).encode("utf-8")
+                    log("  ↳ %s 思考吃满 max_tokens、正文为空：思考强度→%s，max_tokens→%s，重试"
+                        % (model, _effort or "网关默认", payload["max_tokens"]))
+                    continue
+                # 自救额度用完还空正文：同一参数组合下这类失败会必然复现
+                # （2026-12-30 实测同一 prompt 连试 3 次，思考次次吃满 16000），
+                # 继续按外层 tries 重试只是把时间预算烧光、把一份日报拖成十几分钟。
+                # 这里直接放弃，把剩余预算还给上层去做降级处理。
+                log("  ↳ %s 自救额度已用完仍为空正文，判定非偶发，立即放弃（不再重试）"
+                    % model)
+                raise _GiveUpError(last)
             return content
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:500]
@@ -2896,12 +2952,20 @@ def call_llm(cfg, text_block, system_prompt=None, tries=3, budget=None):
                 if victim:
                     _stripped.add(victim)
                     payload.pop(victim, None)
+                    if victim == "reasoning_effort":
+                        # 剥掉后就不再尝试升/降档了，否则会立刻被同一个错误打回
+                        _effort = ""
                     body = json.dumps(payload).encode("utf-8")
                     log("  ↳ %s 拒绝参数 %s（%s），剥离后立即重试"
                         % (model, victim, detail[:70]))
                     continue
             if 400 <= e.code < 500 and e.code != 429 and not _upstream_glitch:
                 raise RuntimeError(last)
+        except _GiveUpError:
+            # 不可重试的判定性失败（如「思考吃满、自救额度已用完」）：
+            # 必须穿过下面的 except Exception，否则会被当成普通异常再重试，
+            # 白白烧掉时间预算（2026-12-30 实测连烧 7 次请求才放弃）。
+            raise
         except urllib.error.URLError as e:
             # 传输层错误（SSL EOF / connection reset / timeout / 远端断开）：
             # 这类是通道抖动，不是参数问题，切换通道有实际意义。
@@ -3508,7 +3572,9 @@ def compare_profiles(cfg):
             c["deepseek_extra_params"] = p["extra_params"]
         for src, dst in (("temperature", "deepseek_temperature"),
                          ("max_tokens", "deepseek_max_tokens"),
-                         ("timeout", "deepseek_timeout")):
+                         ("timeout", "deepseek_timeout"),
+                         ("reasoning_effort", "deepseek_reasoning_effort"),
+                         ("total_budget", "deepseek_total_budget")):
             if src in p:
                 c[dst] = p[src]
         out.append((label, c))

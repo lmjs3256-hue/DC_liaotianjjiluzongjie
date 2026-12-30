@@ -401,6 +401,12 @@ HELP = (
     "   /排放榜         前10排放子网：编号+名称+排放比例\n"
     "   /排放榜 35      单独查 SN35 排放（含开关，没开写「排放：关」）\n"
     "   /排放榜 35 nopush 只生成不推（别名 /排放排行 /排放排名 /emissionrank）\n"
+    "🔍 /flowgate 排放门当前状态（链上直读：主网runtime版本+区块+价格门+资金门六项）：\n"
+    "   /flowgate        查现状（只读，不改本地基线、不触发告警）\n"
+    "   /flowgate push   把同一份现状播报到群（主动播报一次）\n"
+    "   六项：FlowGateEnabled / PriceGateEnabled / λ / T / FlowStartBlock / EmissionBarRank\n"
+    "   资金流门开启只在 root 调 sudo_enable_flow_gate 时发生，且不抛事件，\n"
+    "   监听每 10 分钟直读一次存储，一有变化自动推群（别名 /资金门 /流门 /价格门 /fg）\n"
     "━━ 子网档案 / 投研 ━━\n"
     "（建档全自动：每次导出日报时自动把提到的子网存档，已建档的增量补充、\n"
     "  未建档的自动新建，无需手动操作）\n"
@@ -2639,6 +2645,43 @@ def _wallet_add(sn, address, note, chat_id):
                  "（来源标记为人工补录 source=manual，后续自动归档不会覆盖）"))
 
 
+def _fg_snapshot(chat_id, cmd, rest):
+    """查并在群里回显排放门当前状态（v1.30.88）。
+
+    /flowgate          查当前状态（只读链，不动本地基线、不触发变更告警）
+    /flowgate push     把同一份现状播报到配置的 chat_id（主动播报一次）
+    别名：/资金门 /流门 /价格门 /fg /emission_gate
+
+    设计要点：
+      ① 读链是一次 batch，1-2 秒回来，可以同步做，不必开线程；
+      ② 失败如实说「读取失败」，绝不拿本地旧基线冒充当前值；
+      ③ 文案只描述现状，不写任何「从 X 变到 Y」，避免被误读成刚发生过变更。
+    """
+    push = any(x.lower() in ("push", "推送", "broadcast") for x in rest)
+    if not push:
+        send_async(chat_id, "🔍 收到，正在直读链上排放门开关，稍等…")
+    try:
+        import flowgate_watch as FW
+        txt, err = FW.snapshot(P._CFG, log=log)
+    except Exception as e:
+        log("排放门查询失败：%s" % e)
+        safe_send(chat_id, "❌ 排放门查询失败：%s" % e)
+        return
+    if not txt:
+        safe_send(chat_id, "⚠️ %s" % (err or "链上读取失败，请稍后重试"))
+        return
+    body = _tg_bold(txt)
+    if push:
+        target = P._CFG.get("telegram_chat_id") or chat_id
+        ok = safe_send(target, body, retries=2)
+        if str(target) != str(chat_id):
+            safe_send(chat_id, "✅ 现状已播报到群 %s" % target if ok
+                      else "⚠️ 播报发送失败，已记日志")
+    else:
+        for i, ch in enumerate(P.chunk_text(body, 3900), 1):
+            safe_send(chat_id, (("【%d/%d】\n" % (i, len(ch))) if len(ch) > 1 else "") + ch)
+
+
 def handle(text, chat_id, from_id=None, msg=None):
     text = (text or "").strip()
     if not text:
@@ -2855,6 +2898,11 @@ def handle(text, chat_id, from_id=None, msg=None):
         args = ["emission_rank"] + ([str(sn)] if sn is not None else []) + \
                (["nopush"] if push_off else [])
         run_pipeline(args, chat_id, quiet=True)
+    elif cmd in ("flowgate", "资金门", "流门", "价格门", "emission_gate", "fg"):
+        # v1.30.88：查 Bittensor 排放门的**当前状态**（主网版本 + 价格门 + 资金门六项）。
+        # 只读不推、不写基线文件，随时可查；末尾加 push 时把同一份现状播报到
+        # 配置的 chat_id（用于「主动播报一次当前状态」）。
+        _fg_snapshot(chat_id, cmd, parts[1:])
     elif cmd in ("社区确认", "community_confirm", "确认冲突", "核实"):
         # 人工确认社区日报冲突，两种写法：
         #   ① 分步（推荐）：只发 /community_confirm → bot 依次问 SN、核实结论

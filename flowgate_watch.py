@@ -141,6 +141,8 @@ def _fmt(v):
         return "开启" if v else "关闭"
     if isinstance(v, float):
         return ("%.6g" % v)
+    if isinstance(v, int):
+        return "{:,}".format(v)
     return str(v)
 
 
@@ -289,6 +291,97 @@ def build_alert(changes, new_state, block=None, meta=None):
 
 
 
+def _understand_text(name, value, state):
+    """针对某一项的**当前值**解释含义（不是变更解释）。
+
+    与 _impact_text 的区别：那个说「从 A 变到 B 意味着什么」，这里说
+    「现在就是这个值，当下该怎么理解」。手动查询与主动播报只描述现状，
+    绝不暗示发生过变化——这是用户明确要求的（不写模拟变更）。
+    """
+    if name == "FlowGateEnabled":
+        if value:
+            return ("资金流门已生效：排放 = 价格门 × 资金流排名加权，"
+                    "净流入多的子网拿更多排放。")
+        return ("资金流门未生效：排放分配里还没有资金流排名这一项，"
+                "要等 root 调 sudo_enable_flow_gate 才会打开。")
+    if name == "PriceGateEnabled":
+        if value:
+            return ("价格门生效：排放先按价格份额过 Hill 门，"
+                    "参考位次 %s 是这条门的基准点。" % _fmt(state.get("EmissionBarRank")))
+        return "价格门关闭：v508 的 Hill 价格门槛不生效，排放不再受位次压缩。"
+    if name == "FlowPriceMaturityLambda":
+        try:
+            lam = float(value)
+        except Exception:
+            return ""
+        if lam <= 0:
+            return "λ=0：新买入与老持仓一视同仁，没有成熟价格折扣。"
+        return ("λ=%s：池子里「刚买入未成熟」的 TAO 占比越高，该子网用于排放的"
+                "EMA 价格被打折越多；λ=1 是最强档，全池都是未成熟买入时排放价格归零。"
+                % _fmt(lam))
+    if name == "FlowGateTemperature":
+        try:
+            t = float(value)
+        except Exception:
+            return ""
+        return ("T=%s：资金流排名的 sigmoid 温度，越小过渡越陡、"
+                "靠近参考位次的子网之间排放差距越大（只在流门开启后才起作用）。" % _fmt(t))
+    if name == "FlowStartBlock":
+        if value is None:
+            return "链上未写入该项。"
+        return "资金流统计从这个区块开始记账，之前的流向不计入排名。"
+    if name == "EmissionBarRank":
+        if value is None:
+            return "链上未写入该项。"
+        return "价格门以第 %s 名为基准位次，用来决定各子网的价格份额被压多少。" % _fmt(value)
+    return ""
+
+
+def build_snapshot(state, meta=None, last=None, now=None):
+    """拼「当前状态」播报（手动查询 / /flowgate 命令用）。
+
+    只报现状：主网版本、区块、六项开关的值、各自当下含义，以及监控本身的
+    运转情况。**不出现任何「从 X 变到 Y」措辞**，避免被误读成刚发生过变更。
+    """
+    import time as _t
+    meta = meta or {}
+    last = last or {}
+    lines = ["🔍 **Bittensor 排放门 · 当前状态**", ""]
+    lines.append(_runtime_line(meta))
+    if meta.get("block"):
+        lines.append("当前区块：**%s**" % "{:,}".format(meta["block"]))
+    elif last.get("block"):
+        lines.append("当前区块：读取失败（上次轮询记录 %s）" % "{:,}".format(last["block"]))
+    else:
+        lines.append("当前区块：读取失败")
+    lines.append("查询时间：%s" % _t.strftime("%Y-%m-%d %H:%M:%S",
+                                           _t.localtime(now if now else _t.time())))
+    lines.append("")
+    lines.append("—— 六项开关 ——")
+    for n, (kind, label, _d) in _ITEMS.items():
+        lines.append("· **%s**：%s" % (label, _fmt(state.get(n))))
+    lines.append("")
+    lines.append("—— 当下怎么理解 ——")
+    for n, (kind, label, _d) in _ITEMS.items():
+        u = _understand_text(n, state.get(n), state)
+        if u:
+            lines.append("· %s" % u)
+    lines.append("")
+    if last.get("at"):
+        try:
+            lines.append("监控：每 %d 分钟直读一次链上存储；上次轮询 %s。"
+                         % (max(60, int(POLL_SEC)) // 60,
+                            _t.strftime("%m-%d %H:%M:%S", _t.localtime(int(last["at"])))))
+        except Exception:
+            lines.append("监控：每 %d 分钟直读一次链上存储。" % (max(60, int(POLL_SEC)) // 60))
+    else:
+        lines.append("监控：每 %d 分钟直读一次链上存储（尚无轮询记录）。"
+                     % (max(60, int(POLL_SEC)) // 60))
+    lines.append("数据源：Subtensor 链上存储 state_getStorage 直读；"
+                 "sudo_enable_flow_gate 不上抛事件，故只能轮询存储发现。")
+    return "\n".join(lines)
+
+
 def check_once(cfg, notify=None, log=None, bootstrap_only=False):
     """轮询一次。返回 {ok, changed, alerted, state, meta}。
 
@@ -348,18 +441,31 @@ def start_thread(cfg, notify=None, log=print, poll_sec=POLL_SEC):
     return t
 
 
+def snapshot(cfg, log=None):
+    """读一次链上 + 本地基线，返回当前状态文本。读取失败返回 (None, 原因)。
+
+    与 check_once 的区别：**只读不写**，不更新基线文件，也不会触发推送。
+    手动查询/命令播报走这里，避免一次手动查询把基线时间戳改掉。
+    """
+    new = read_state(cfg, log=log)
+    if new is None:
+        return None, "链上读取失败（保留原基线，请稍后重试）"
+    meta = read_chain_meta(cfg, log=log)
+    last = _load_state()
+    return build_snapshot(new, meta=meta, last=last), ""
+
+
 # ---------------- CLI ----------------
 def _cli():
     import pipeline as P
     cfg = P.load_config()
     cmd = (os.environ.get("FG_CMD") or "").strip().lower()
-    if cmd == "show":
-        s = read_state(cfg, log=print)
-        if s is None:
-            print("读取失败")
+    if cmd in ("show", "snapshot", "now", "status"):
+        txt, err = snapshot(cfg, log=print)
+        if not txt:
+            print(err or "读取失败")
             return 1
-        for n, (kind, label, _d) in _ITEMS.items():
-            print("%-26s %-24s %s" % (n, label, _fmt(s.get(n))))
+        print(txt)
         return 0
     r = check_once(cfg, notify=None, log=print)
     print(json.dumps(r, ensure_ascii=False, indent=1))

@@ -16,6 +16,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flowgate_watch as FW
 import tg_listener as TL
 
+# 测试绝不能往生产日志里写：TL.log 是真实追加到 tg_listener.log 的，
+# 之前跑本测试在线上日志里留下了「♻️ 已排定自愈重推」的假记录，
+# 让人误判真的重推过社区日报。这里整体闭掉。
+TL.log = lambda _m: None
+
 _fails = []
 
 

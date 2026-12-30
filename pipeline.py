@@ -5527,8 +5527,8 @@ def run_one_day(cfg, after_dt, before_dt):
     base_title = "%s · %s" % (channel_title(cfg), day_str)
 
     # 3) 推送（对比模式：每个模型各推一条，标题带版本标签，方便对照）
+    keys = "ABCDEFGH"
     if _push_allowed(cfg):
-        keys = "ABCDEFGH"
         for i, r in enumerate(results):
             rcfg = r["cfg"]
             title = base_title + ((" ｜ %s" % r["label"]) if r["label"] else "")
@@ -5542,22 +5542,6 @@ def run_one_day(cfg, after_dt, before_dt):
                 push_telegram(rcfg, title, r["digest"])
             except Exception as e:
                 log("%sTelegram 推送异常：%s" % (("【%s】" % r["label"]) if r["label"] else "", e))
-            # 落盘：对比模式按 A/B/C 分开存，第一版同时写「标准文件名」供 /repush 与预览使用
-            try:
-                pfx = channel_key(cfg)
-                if r["label"]:
-                    with open(os.path.join(out_dir, "%s_%s.digest.%s.txt" % (pfx, day_str, keys[i])), "w",
-                              encoding="utf-8") as f:
-                        f.write(r["digest"])
-                    with open(os.path.join(out_dir, "_last_digest_%s.txt" % keys[i]), "w", encoding="utf-8") as f:
-                        f.write(r["digest"])
-                if i == 0:
-                    with open(os.path.join(out_dir, "%s_%s.digest.txt" % (pfx, day_str)), "w", encoding="utf-8") as f:
-                        f.write(r["digest"])
-                    with open(os.path.join(out_dir, "last_digest.txt"), "w", encoding="utf-8") as f:
-                        f.write(r["digest"])
-            except Exception:
-                pass
         # 潜力观察单独生成并落盘，只在 /watch 时推送，不随日报一起发（对比模式只跑一次，用第一版配置）
         try:
             generate_potential(results[0]["cfg"], day_str, items)
@@ -5568,7 +5552,31 @@ def run_one_day(cfg, after_dt, before_dt):
             title = base_title + ((" ｜ %s" % r["label"]) if r["label"] else "")
             if r["label"] in _updates_by_label:
                 title += " 🔄%d处结论更新" % len(_updates_by_label[r["label"]])
-            log("push_enabled=false，仅打印不推送：\n" + title + "\n" + r["digest"])
+            log("不推送（nopush 或 push_enabled=false），仅打印：\n" + title + "\n" + r["digest"])
+
+    # 2.5) 落盘（v1.30.91 从推送分支里挪出来）
+    # 原来这段写在 `if _push_allowed(cfg):` 里面，于是 `nopush` 连"保存"都跳过了：
+    # 19:37 那次实跑日志显示收尾裁剪做到 1598 字、成品却没更新，exports 里还是
+    # 19:15 的旧文件。nopush 的语义是「生成但不发送」，文件必须照常写——
+    # 否则加了 nopush 就等于白跑一趟，想事后 /repush 也没有东西可推。
+    for i, r in enumerate(results):
+        try:
+            pfx = channel_key(cfg)
+            if r["label"]:
+                with open(os.path.join(out_dir, "%s_%s.digest.%s.txt" % (pfx, day_str, keys[i])), "w",
+                          encoding="utf-8") as f:
+                    f.write(r["digest"])
+                with open(os.path.join(out_dir, "_last_digest_%s.txt" % keys[i]), "w", encoding="utf-8") as f:
+                    f.write(r["digest"])
+            if i == 0:
+                with open(os.path.join(out_dir, "%s_%s.digest.txt" % (pfx, day_str)), "w", encoding="utf-8") as f:
+                    f.write(r["digest"])
+                with open(os.path.join(out_dir, "last_digest.txt"), "w", encoding="utf-8") as f:
+                    f.write(r["digest"])
+        except Exception as e:
+            log("日报落盘失败：%s" % e)
+    if not _push_allowed(cfg):
+        log("已落盘（未推送）：%s_%s.digest.txt" % (channel_key(cfg), day_str))
 
     # 3) 子网建档（自动，增量）：把本日导出里提到的子网写进各自档案。
     #    已建档的子网只做增量补充，新提到的子网自动建档 —— 无需任何 TG 指令。

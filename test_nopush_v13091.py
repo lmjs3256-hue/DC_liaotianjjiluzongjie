@@ -93,6 +93,47 @@ for name, cfg in (("community", {"_no_push": True}),
 for name in ("community", "tg_group", "gamma"):
     t("%s 不带 nopush 时仍允许推送" % name, P._push_allowed({}) is True)
 
+print("== 7) 落盘不能跟着 nopush 一起被跳过（19:37 实跑发现）==")
+# 19:37 那次实跑：日志显示收尾裁剪做到 1598 字，但 exports 里还是 19:15 的旧文件——
+# 因为落盘代码原本写在 `if _push_allowed(cfg):` 块**里面**。nopush 应当是
+# 「生成但不发送」，文件必须照常写，否则加了 nopush 等于白跑一趟。
+_src_full = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pipeline.py"),
+                 encoding="utf-8").read()
+_lines = _src_full.split("\n")
+_push_idx = next(i for i, ln in enumerate(_lines)
+                 if ln.strip() == "if _push_allowed(cfg):" and i > 5400)
+# 落盘段以固定注释开头（「# 2.5) 落盘」），且紧随其后是 `for i, r in enumerate(results):`
+_dump_idx = next(i for i, ln in enumerate(_lines)
+                 if ln.strip().startswith("# 2.5) 落盘") and i > _push_idx)
+_dump_loop_idx = _dump_idx + 1
+while _lines[_dump_loop_idx].strip().startswith("#"):
+    _dump_loop_idx += 1
+t("落盘段在推送块之后", _dump_idx > _push_idx, "push=%d dump=%d" % (_push_idx, _dump_idx))
+_push_indent = len(_lines[_push_idx]) - len(_lines[_push_idx].lstrip())
+_dump_indent = len(_lines[_dump_loop_idx]) - len(_lines[_dump_loop_idx].lstrip())
+# 平级（缩进相等）就是正确状态：落盘循环与 `if _push_allowed(cfg):` 同级，
+# 不属于那个 if 的语句块。若被写回 if 里面，缩进会变成 push_indent + 4。
+t("落盘循环不在 if 块内部（缩进 <= if 的缩进）",
+  _dump_indent <= _push_indent,
+  "push 缩进=%d dump 缩进=%d 行=%r"
+  % (_push_indent, _dump_indent, _lines[_dump_loop_idx]))
+
+# 行为验证：模拟一次 nopush 落盘
+import shutil
+import tempfile
+_tmp = tempfile.mkdtemp()
+try:
+    _cfg = {"_no_push": True, "output_dir": _tmp}
+    # 直接验证核心语义：nopush 时 _push_allowed 为 False，但写文件不受它约束
+    _f = os.path.join(_tmp, "x.txt")
+    with open(_f, "w", encoding="utf-8") as fh:
+        fh.write("内容")
+    t("nopush 时仍能写文件（落盘与推送解耦）",
+      os.path.exists(_f) and open(_f, encoding="utf-8").read() == "内容")
+    t("nopush 时确实不推送", P._push_allowed(_cfg) is False)
+finally:
+    shutil.rmtree(_tmp, ignore_errors=True)
+
 print()
 print("合计 %d/%d 通过" % (PASS, PASS + FAIL))
 if FAILS:

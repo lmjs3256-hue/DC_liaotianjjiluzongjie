@@ -85,6 +85,13 @@ user 消息、判定规则放 system 消息，两边都不为空。
 `cfg["_no_push"]`；② 新增 `_push_allowed(cfg)`，8 处推送判断统一走它，一处生效全局生效。
 顺带清掉 7 处已成空操作的 `rest = [x for x in rest if x.lower() not in ("nopush", ...)]`。
 
+**紧接着实跑又暴露第二层问题**：nopush 生效后，19:37 那次跑完日志显示收尾裁剪做到
+1598 字，但 `exports/dtao_2026-12-29.digest.txt` 仍是 19:15 的旧文件——**落盘代码原本
+写在 `if _push_allowed(cfg):` 块里面**，于是 nopush 连保存都跳过了。加了 nopush 等于白跑
+一趟，想事后 `/repush` 都没东西可推。已把落盘段从推送分支挪出来，与 `if` 平级；nopush
+下日志明确打 `已落盘（未推送）：xxx.digest.txt`。`test_nopush_v13091.py` 加了「落盘循环
+缩进必须 ≤ if 的缩进」这条结构断言，防止以后再被写回 if 里面。
+
 ### 5. 测试不再污染生产日志
 
 `run.log` / `tg_listener.log` 是线上排障的唯一依据，而测试里 mock 出来的失败会被
@@ -100,10 +107,15 @@ user 消息、判定规则放 system 消息，两边都不为空。
 
 ### 验收
 
-- `test_trim_broken_v13091.py` 52/52、`test_nopush_v13091.py` 29/29、
+- `test_trim_broken_v13091.py` 52/52、`test_nopush_v13091.py` 33/33、
   `test_testver_v13091.py` 19/19、`test_trim_importance_v13090.py` 84/84。
 - 真实成品稿（12-29）两条残句均被识别并清除，板块数仍为 4。
 - 极限压缩（705→199 字 / hi=260）SN 编号一条不丢、板块仍 4 个、零残句。
+- 端到端实跑（`daily --dtt --channel dtao 昨日 nopush`）：日志 `本次只生成、不推送（nopush）`、
+  无任何推送记录、`已落盘（未推送）`；成品从 3098 字节更新为 3546 字节，**0 残句**、
+  4 个板块、状态行完整。
+- 该次成品 1861 字（软上限 1600）属**规则内行为**：21 条要点全部带 SN 编号，按用户
+  硬规则「谁对哪个子网什么观点一条不删」，此时已无可删项，日志如实打 `⚠️ 篇幅偏长`。
 - 全量回归：`run.log` / `tg_listener.log` **0 行新增**。
 - 原 `test_thinking_draft_guard_v13059` 的 65/67、`test_queue_heading_v1308`
   的 9 项失败 + IndexError 均为既有问题，`git stash` 对比改动前后完全一致。

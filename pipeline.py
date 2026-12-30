@@ -4798,17 +4798,39 @@ def _throttle_cfg(cfg):
 
 # v1.30.55：位置参数里出现这些词即视为「强制重新导出」，绕过本频道 12h 节流。
 _FORCE_WORDS = ("force", "强刷", "强制", "重导", "重新导出")
+# v1.30.91：只生成不推送。以前各模式各写一份判断，daily 漏了，导致加了 nopush 照样推。
+_NOPUSH_WORDS = ("nopush", "--no-push", "不推送", "勿推")
 
 
 def _strip_force(extra):
-    """从位置参数里剥离 force 开关，返回 (剩余参数, 是否强制重导)。"""
-    out, force = [], False
+    """从位置参数里剥离 force / nopush 开关，返回 (剩余参数, 是否强制重导, 是否不推送)。
+
+    v1.30.91：`nopush` 以前只在 community / tg_group / gamma / emission 等分支里各自
+    剥离，**daily 分支漏了**——于是 `python pipeline.py daily --dtt --channel dtao 昨日 nopush`
+    会把 `nopush` 当日期解析，日志报 `❌ 无法解析日期：nopush` 并跳过它，而 `昨日` 照常
+    执行、照常推送。用户以为加了 nopush 就不会发出去，实际推了。现在统一在这里剥离，
+    所有模式（含 daily）都认这个开关。
+    """
+    out, force, no_push = [], False, False
     for x in (extra or []):
-        if str(x).strip().lower() in _FORCE_WORDS:
+        w = str(x).strip().lower()
+        if w in _FORCE_WORDS:
             force = True
+        elif w in _NOPUSH_WORDS:
+            no_push = True
         else:
             out.append(x)
-    return out, force
+    return out, force, no_push
+
+
+def _push_allowed(cfg):
+    """这次要不要真的推送。push_enabled=false 或命令行给了 nopush 都算不推。
+
+    v1.30.91：`nopush` 以前只在 community / tg_group / gamma 等分支各自判断，
+    daily 根本没有这道判断，于是「加了 nopush 照样推出去」。现在所有
+    `if _push_allowed(cfg):` 统一走这里，一处生效、全局生效。
+    """
+    return bool(cfg.get("push_enabled", True)) and not cfg.get("_no_push")
 
 
 def _plan_digest(cfg, day_str, tz, now=None):
@@ -5505,7 +5527,7 @@ def run_one_day(cfg, after_dt, before_dt):
     base_title = "%s · %s" % (channel_title(cfg), day_str)
 
     # 3) 推送（对比模式：每个模型各推一条，标题带版本标签，方便对照）
-    if cfg.get("push_enabled", True):
+    if _push_allowed(cfg):
         keys = "ABCDEFGH"
         for i, r in enumerate(results):
             rcfg = r["cfg"]
@@ -5758,7 +5780,7 @@ def run_topic_summary(cfg, day_str, feedback, targets=None):
     except Exception as e:
         log("专题落盘失败（忽略）：%s" % e)
     want_t = [x.lower() for x in (targets or ["feishu", "tg"])]
-    if cfg.get("push_enabled", True):
+    if _push_allowed(cfg):
         if "feishu" in want_t:
             try:
                 push_feishu(cfg, title, digest)
@@ -5862,7 +5884,7 @@ def run_chat_summary(cfg, day_str, days_back=1, targets=None):
     except Exception as e:
         log("水聊落盘失败（忽略）：%s" % e)
     want_t = [x.lower() for x in (targets or ["feishu", "tg"])]
-    if cfg.get("push_enabled", True):
+    if _push_allowed(cfg):
         if "feishu" in want_t:
             try:
                 push_feishu(cfg, title, digest)
@@ -6042,7 +6064,7 @@ def resummarize_with_feedback(cfg, day_str, feedback, targets=None):
         "\n\n---\n令牌：-/%d · 次数：%d/%d（人工反馈重总结，未重新导出）" % (t_total, used, max_per_day)
     title = "%s · %s（按反馈修订）" % (channel_title(cfg), day_str)
     want = [x.lower() for x in (targets or ["feishu", "tg"])]
-    if cfg.get("push_enabled", True):
+    if _push_allowed(cfg):
         if "feishu" in want:
             try:
                 push_feishu(cfg, title, digest)
@@ -6116,7 +6138,7 @@ def research_qa(cfg, sn_arg, question, targets=None):
     title = "🔍 SN%d 报告问答（%s）" % (sn, rep.get("date"))
     # None=双推；[] = 只生成不推（测试/预览用）；列表=指定渠道
     want = [x.lower() for x in (["feishu", "tg"] if targets is None else targets)]
-    if cfg.get("push_enabled", True):
+    if _push_allowed(cfg):
         if "feishu" in want:
             try:
                 push_feishu(cfg, title, answer)
@@ -6205,7 +6227,7 @@ def digest_qa(cfg, question, day_str=None, targets=None):
         answer = raw_answer  # 极端情况下模型只输出标记，保底不空推
     title = "🔍 日报问答（%s）" % day_str
     want = [x.lower() for x in (["feishu", "tg"] if targets is None else targets)]
-    if cfg.get("push_enabled", True):
+    if _push_allowed(cfg):
         if "feishu" in want:
             try:
                 push_feishu(cfg, title, answer)
@@ -6280,9 +6302,13 @@ def main(args):
     cfg = load_config()
     apply_channel(cfg, getattr(args, "channel", None))
     # v1.30.55：剥离 force/强刷/重导 开关，设为 cfg 标志供 _plan_digest 绕过本频道节流
-    extra, force_export = _strip_force(getattr(args, "extra", None))
+    # v1.30.91：同时剥离 nopush，daily 也认（以前只有 community/tg_group/gamma 认）
+    extra, force_export, no_push = _strip_force(getattr(args, "extra", None))
     args.extra = extra
     cfg["_force_export"] = force_export
+    cfg["_no_push"] = no_push
+    if no_push:
+        log("本次只生成、不推送（nopush）")
     # v1.30.58：--dtt 标志——本次用 dtt 群消息库导出（群总结命令选 Discord 频道时用），
     # 避免 Discord token 封号风险；不影响 /rao、/digest 的 token 应急路径。
     cfg["_backend_dtt"] = bool(getattr(args, "dtt", False))
@@ -6402,7 +6428,7 @@ def run_weekly(cfg):
             f.write("%s\n\n%s\n" % (title, digest))
     except Exception as e:
         log("周报落盘失败（忽略）：%s" % e)
-    if cfg.get("push_enabled", True):
+    if _push_allowed(cfg):
         try:
             push_feishu(cfg, title, digest)
         except Exception as e:
@@ -6558,8 +6584,7 @@ if __name__ == "__main__":
             # 社区消息日报：取 dtt 多平台关键词监控 -> 按 SN 分组总结 -> 落档 -> 双推
             import community_digest as CD
             rest = list(args.extra)
-            push = not any(x.lower() in ("nopush", "--no-push") for x in rest)
-            rest = [x for x in rest if x.lower() not in ("nopush", "--no-push")]
+            push = not cfg.get("_no_push")   # v1.30.91：nopush 已在 main 入口剥离，统一读 cfg 标志
             if rest:
                 day = _resolve_day_alias(rest[0], datetime.timezone(datetime.timedelta(hours=8)))
             else:
@@ -6574,8 +6599,7 @@ if __name__ == "__main__":
             # 与关键词社区日报（community）完全隔离：独立数据源/提示词/文件/命令。
             import tg_group_digest as TGD
             rest = list(args.extra)
-            push = not any(x.lower() in ("nopush", "--no-push") for x in rest)
-            rest = [x for x in rest if x.lower() not in ("nopush", "--no-push")]
+            push = not cfg.get("_no_push")   # v1.30.91：nopush 已在 main 入口剥离，统一读 cfg 标志
             # 参数：day 与 group_id 顺序不敏感。group_id 为纯数字长串（TG 群 ID）。
             day, group_id = None, None
             for x in rest:
@@ -6600,8 +6624,8 @@ if __name__ == "__main__":
             # 机制1：list/snapshot/week/month/detail；机制2：cross/crossweek/crossmonth。
             # 用法：gamma [list|snapshot|week|month|detail|cross|crossweek|crossmonth] [SN] [nopush]
             import gamma_intel as GI
-            rest = [x for x in args.extra if x.lower() not in ("nopush", "--no-push")]
-            push = not any(x.lower() in ("nopush", "--no-push") for x in args.extra)
+            rest = list(args.extra)
+            push = not cfg.get("_no_push")   # v1.30.91：nopush 已在 main 入口剥离，统一读 cfg 标志
             action = rest[0].lower() if rest else "list"
             known = ("list", "snapshot", "week", "month", "detail",
                      "cross", "crossweek", "crossmonth", "crossdetail")
@@ -6628,8 +6652,8 @@ if __name__ == "__main__":
             # 链上治理权挑战（Conviction 所有权争夺）。
             # 用法：challenge [SN] [nopush]；带 SN 只查该子网（未达门槛也展示进度）；nopush 只生成不推送。
             import challenge_intel as CI
-            push = not any(x.lower() in ("nopush", "--no-push") for x in args.extra)
-            rest = [x for x in args.extra if x.lower() not in ("nopush", "--no-push")]
+            push = not cfg.get("_no_push")   # v1.30.91：nopush 已在 main 入口剥离，统一读 cfg 标志
+            rest = list(args.extra)
             netuid = None
             for x in rest:
                 m = re.fullmatch(r"(?:sn)?(\d{1,4})", x.strip().lower())
@@ -6643,8 +6667,8 @@ if __name__ == "__main__":
             # 子网排放比例分配查询（/排放 SN）：所有者/矿工/验证者三方比例。
             # 用法：emission <SN> [nopush]；SN 必填，nopush 只生成不推送。
             import emission_intel as EI
-            push = not any(x.lower() in ("nopush", "--no-push") for x in args.extra)
-            rest = [x for x in args.extra if x.lower() not in ("nopush", "--no-push")]
+            push = not cfg.get("_no_push")   # v1.30.91：nopush 已在 main 入口剥离，统一读 cfg 标志
+            rest = list(args.extra)
             sn = None
             for x in rest:
                 m = re.fullmatch(r"(?:sn)?(\d{1,4})", x, re.IGNORECASE)
@@ -6662,8 +6686,8 @@ if __name__ == "__main__":
             #   emission_rank <SN>       → 单子网（含排放开关，没开写「排放：关」）
             #   末尾 nopush              → 只生成不推送
             import emission_rank as ER
-            push = not any(x.lower() in ("nopush", "--no-push") for x in args.extra)
-            rest = [x for x in args.extra if x.lower() not in ("nopush", "--no-push")]
+            push = not cfg.get("_no_push")   # v1.30.91：nopush 已在 main 入口剥离，统一读 cfg 标志
+            rest = list(args.extra)
             sn = None
             for x in rest:
                 m = re.fullmatch(r"(?:sn)?(\d{1,4})", x, re.IGNORECASE)
@@ -6679,7 +6703,7 @@ if __name__ == "__main__":
             # 并反推每笔锁仓的发起时间。与 challenge 的区别：challenge 只报「挑战进度」
             # （过滤 owner 自锁 + 过滤未达门槛），lock_report 不做任何过滤。
             import lock_report as LR
-            push = not any(x.lower() in ("nopush", "--no-push") for x in args.extra)
+            push = not cfg.get("_no_push")   # v1.30.91：nopush 已在 main 入口剥离，统一读 cfg 标志
             # noratio（v1.30.80）：跳过 owner 锁仓比例那段约 20 次额外请求
             with_ratio = not any(x.lower() in ("noratio", "--no-ratio") for x in args.extra)
             # norank（v1.30.82 起）：跳过全网项目方自锁率排名那段
@@ -6729,8 +6753,7 @@ if __name__ == "__main__":
             # 按档案人工确认重推社区日报确认版（不重新取数/不调 AI）
             import community_digest as CD
             rest = list(args.extra)
-            push = not any(x.lower() in ("nopush", "--no-push") for x in rest)
-            rest = [x for x in rest if x.lower() not in ("nopush", "--no-push")]
+            push = not cfg.get("_no_push")   # v1.30.91：nopush 已在 main 入口剥离，统一读 cfg 标志
             day = _resolve_day_alias(rest[0], datetime.timezone(datetime.timedelta(hours=8))) if rest else \
                   (datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
                    - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
@@ -6811,7 +6834,7 @@ if __name__ == "__main__":
             cfg = load_config()  # 告警兜底：入口配置加载失败时也要尝试推送
             alert = "❌ DTAO 流水线 %s 执行失败：\n%s" % (
                 datetime.datetime.now().strftime("%Y-%m-%d"), e)
-            if cfg.get("push_enabled", True):
+            if _push_allowed(cfg):
                 try:
                     push_feishu(cfg, "❌ DTAO 流水线失败", alert)
                 except Exception:

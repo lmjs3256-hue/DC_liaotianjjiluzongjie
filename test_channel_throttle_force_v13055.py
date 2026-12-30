@@ -111,10 +111,16 @@ with tempfile.TemporaryDirectory() as tmp:
     check("force -> export3（越过上限）", P._plan_digest(c, day, TZ, now=NOW)[0] == "export3")
 
 print("\n==== 5) _strip_force 参数解析 ====")
-check("force 剥离", P._strip_force(["force"]) == ([], True))
-check("日期+force", P._strip_force(["昨日", "force"]) == (["昨日"], True))
-check("强刷别名", P._strip_force(["强刷"]) == ([], True))
-check("无 force", P._strip_force(["2026-12-09"]) == (["2026-12-09"], False))
+# v1.30.91：返回值从 2 元组变成 3 元组（多了 no_push），断言跟着更新
+check("force 剥离", P._strip_force(["force"]) == ([], True, False))
+check("日期+force", P._strip_force(["昨日", "force"]) == (["昨日"], True, False))
+check("强刷别名", P._strip_force(["强刷"]) == ([], True, False))
+check("无 force", P._strip_force(["2026-12-09"]) == (["2026-12-09"], False, False))
+check("nopush 剥离（daily 以前漏了这个开关）",
+      P._strip_force(["昨日", "nopush"]) == (["昨日"], False, True))
+check("--no-push 别名", P._strip_force(["2026-12-09", "--no-push"]) == (["2026-12-09"], False, True))
+check("force 与 nopush 可共存",
+      P._strip_force(["昨日", "force", "nopush"]) == (["昨日"], True, True))
 
 print("\n==== 6) _latest_digest_date 按频道匹配 ====")
 with tempfile.TemporaryDirectory() as tmp:

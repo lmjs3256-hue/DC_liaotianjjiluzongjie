@@ -43,3 +43,7 @@ dtt_push_guard.log
 dtt_cdp_guard.log
 sn74_owner_watch.log
 cache/
+
+# 测试进程的日志（v1.30.91：测试不再写生产日志，改写到这两个文件）
+test_run.log
+test_tg_listener.log

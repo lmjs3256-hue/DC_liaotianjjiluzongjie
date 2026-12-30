@@ -16,7 +16,7 @@
 
 ## v1.30.91 — 2026-12-30
 
-**残句拦截 + 纯数字语义判定修 400 + 测试版本断言去硬编码**
+**残句拦截 + nopush 全局生效 + 纯数字语义判定修 400 + 测试版本断言去硬编码**
 
 v1.30.90 的「按重要性排序再裁剪」上线后用真实数据实跑验收，暴露出三个问题。
 
@@ -68,7 +68,24 @@ user 消息、判定规则放 system 消息，两边都不为空。
 新增 `testver.py`，把「版本号在某个列表里」换成「版本号 ≥ 某个下限」——测试真正
 想表达的本来就是「这个功能从 vX 起就该在」。12 处全部改造，`at_least()` 有 19 项自测。
 
-### 4. 测试不再污染生产日志
+### 4. `nopush` 在 daily 上完全无效
+
+`python pipeline.py daily --dtt --channel dtao 昨日 nopush` 这条命令里，`nopush` 被当成
+**日期**去解析：
+
+```
+❌ 无法解析日期：nopush（应为 YYYY-MM-DD 或 昨日/最新）
+```
+
+然后跳过它，`昨日` 照常执行、照常推送——用户以为加了 nopush 就不会发出去，实际发出去了。
+根因是 `nopush` 只在 community / tg_group / gamma / emission 等分支里各自剥离，daily 漏了；
+而全文 8 处 `if cfg.get("push_enabled", True):` 又都不认识 nopush。
+
+修法两处：① `_strip_force` 统一剥离 nopush（含 `--no-push` / `不推送` / `勿推`）写进
+`cfg["_no_push"]`；② 新增 `_push_allowed(cfg)`，8 处推送判断统一走它，一处生效全局生效。
+顺带清掉 7 处已成空操作的 `rest = [x for x in rest if x.lower() not in ("nopush", ...)]`。
+
+### 5. 测试不再污染生产日志
 
 `run.log` / `tg_listener.log` 是线上排障的唯一依据，而测试里 mock 出来的失败会被
 真实写进去，查故障时会误判成真告警。这个坑反复踩了至少 5 次，每次都在各个测试里
@@ -83,11 +100,12 @@ user 消息、判定规则放 system 消息，两边都不为空。
 
 ### 验收
 
-- `test_trim_broken_v13091.py` 52/52、`test_testver_v13091.py` 19/19、
-  `test_trim_importance_v13090.py` 84/84。
+- `test_trim_broken_v13091.py` 52/52、`test_nopush_v13091.py` 29/29、
+  `test_testver_v13091.py` 19/19、`test_trim_importance_v13090.py` 84/84。
 - 真实成品稿（12-29）两条残句均被识别并清除，板块数仍为 4。
 - 极限压缩（705→199 字 / hi=260）SN 编号一条不丢、板块仍 4 个、零残句。
-- 全量回归：原 `test_thinking_draft_guard_v13059` 的 65/67、`test_queue_heading_v1308`
+- 全量回归：`run.log` / `tg_listener.log` **0 行新增**。
+- 原 `test_thinking_draft_guard_v13059` 的 65/67、`test_queue_heading_v1308`
   的 9 项失败 + IndexError 均为既有问题，`git stash` 对比改动前后完全一致。
 
 ---

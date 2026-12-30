@@ -597,7 +597,10 @@ def run_tg_group_day(cfg, day_str, log=print, push=True, group_id=None):
                 "stats": stats}
 
     gen_cfg = dict(cfg)
-    gen_cfg["deepseek_max_tokens"] = max(int(cfg.get("deepseek_max_tokens", 2500) or 2500), 6000)
+    # v1.30.87：6000→12000。同社区日报的理由——网关拒绝 thinking 后模型会先思考，
+    # 思考 token 与正文抢同一份额度，6000 太容易在中途触顶（TG 群日报篇幅虽短，
+    # 但单群仍要点名多人多条，实体摘要一多就顶到边）。
+    gen_cfg["deepseek_max_tokens"] = max(int(cfg.get("deepseek_max_tokens", 2500) or 2500), 12000)
     digest = P.call_llm(gen_cfg, text_block, system_prompt=TG_GROUP_SYSTEM_PROMPT)
     digest = P.sanitize_digest(digest)
     # 正文闸门（v1.30.26）：与 DC 日报/社区日报对齐。模型偶发吐 API 响应 JSON / 工具调用

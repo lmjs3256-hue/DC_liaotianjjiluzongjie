@@ -8,9 +8,99 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.86** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.87** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
+
+---
+
+## v1.30.87 — 2026-12-30
+
+**社区日报全挂的根因修复 + 监听侧失败自愈 + FlowGate 开启监控**
+
+### 事故：社区日报为什么生成失败
+
+用户报「社区日报生成失败」。run.log 里的真实报错：
+
+```
+❌ 流水线失败：kimi-k3.1-pro HTTP 错误 400:
+{"error":{"message":"temperature must be 1 for kimi-k3.1-pro","type":"invalid_request_error","param":null}}
+```
+
+但 `config.json` 里**根本没配 temperature**。逐项实测后定位到真因：
+
+| 请求体 | 结果 |
+|---|---|
+| 不带任何参数 | ✅ 正常返回 |
+| 带 `temperature: 1` | ✅ 正常 |
+| 带 `temperature: 0.6` | ❌ `invalid temperature: only 1 is allowed` |
+| 带 `thinking: {type: disabled}`（config 原值） | ❌ `temperature must be 1` |
+| 带 `thinking` + `temperature: 1` | ❌ `invalid temperature: only 0.6 is allowed` |
+| 带 `thinking` + `temperature: 0.6` | ❌ `temperature must be 1` |
+
+**两条断言互相否定**：网关识别到 `thinking` 后切到另一条上游链路，该链路要求 temperature=1，但真传 1 又被告知只许 0.6。任何值都过不去 —— 这条链路上两个参数根本配不到一起。
+
+上游网关是在 2026-12-29 11:11 之后变更的（当时日志里 `kimi-k3.1-pro 用量：输入 94176` 还是成功的），次日就全挂了。
+
+### 修复
+
+**① `call_llm` 改为逐层剥离参数**（`pipeline.py`）
+
+旧逻辑只认 `"invalid temperature"` 这一种措辞、且只会剥 `temperature`。本次报错的 message 是 `temperature must be 1`（不含 `invalid temperature`）、真正该剥的是 `thinking`，两层都错开，于是直接 raise。
+
+新逻辑：命中参数类 4xx 时，按 `thinking → temperature → reasoning_effort → enable_thinking` 顺序逐个剥离，每个仅剥一次（`_stripped` 集合），剥到通过为止。实测日志：
+
+```
+↳ kimi-k3.1-pro 拒绝参数 thinking（{"error":{"message":"temperature must be 1...），剥离后立即重试
+  kimi-k3.1-pro 用量：输入 112 / 输出 605（其中思考 545）
+```
+
+**② 配置层清掉失效参数**
+
+`config.json` 的 `deepseek_extra_params` 与 4 个 `llm_profiles` 里的 `thinking` 全部移除。留着它们每次调用都要多一次 400 往返。
+
+**③ 输出配额上调**
+
+网关拒绝 thinking 后模型回到原生思考模式，思考 token 与正文抢同一份额度（实测一次日报思考吃掉 1874 token）。社区日报 `max_tokens` 8000→**16000**，TG 群日报 6000→**12000**，避免正文中途触顶又被截断闸门打回。
+
+### 监听侧失败自愈
+
+用户要求：「监听程序能否增加监听日报或者子网重要事件跟踪报告生成失败，自动排查原因并修复重推，第一时间 tg 窗口反馈正在修复」。
+
+新增（`tg_listener.py`）：
+
+- `_diag_failure()` — 11 条错误规则（LLM 参数/鉴权/截断、dtt 登录/守护、网络超时/SSL、API 限流、JSON 解析、文件系统），**按规则表顺序取首个命中**而非文末最后一条。原因：`HTTP 错误 40x` 这类泛化规则几乎必然命中，若按位置取最后一条，根因（temperature 冲突）永远被它吃掉（实测踩过）。
+- `_selfheal_once()` — 可自动修的两类：清理被拒参数（`_heal_fix_llm_params`）、抬高 max_tokens（`_heal_raise_max_tokens`）。改配置前一律 `_cfg_backup_and_write()` 备份成 `config.json.bak-时间戳`，可回滚。
+- 修好后的流程：**先推 TG 说「正在自动修复并重推」** → 5 秒后自动重跑 → 完成后单独汇报结果。
+- 防死循环：`_HEAL_RETRIED` 账本按 `(args, chat_id)` 记，同一条命令只自动重试一次；重试时透传 `healing=True`，`_run_pipeline_sync` 见到它就不再触发新自愈。
+- 只对 `community / tg_group / daily / research` 四类报告任务重推；`archive / kb update` 写档案的任务失败不自动重跑（重跑成本高且可能写坏档案）。
+- 修不了时如实报「哪一类问题 + 证据原文 + 该动哪个文件 + 具体动作」，不假装已修复。
+
+### FlowGate 开启监控
+
+用户要求：「增加 flowgate 开启监控，第一时间推送到 tg」+「推送要说明当前主网运行版本，何时上线运行的」。
+
+新增 `flowgate_watch.py`：
+
+- **为什么必须轮询**：`sudo_enable_flow_gate`（AdminUtils call 143）被明确记录为 *emits no event*，链上不会抛任何事件可订阅。唯一可靠的发现方式是周期性读存储项。好在这些都是 plain value，一次 JSON-RPC batch 全读完，开销只有一次 HTTP 请求。
+- 每 10 分钟轮询 6 个存储项：`FlowGateEnabled` / `PriceGateEnabled` / `FlowPriceMaturityLambda`(U64F64) / `FlowGateTemperature`(U64F64) / `FlowStartBlock`(u64) / `EmissionBarRank`(u32)。
+- **值变化才推 TG**，首次运行只建基线不推送（否则一启动就发一条无意义的「当前未开启」）；状态落 `cache/flowgate_state.json`，重启不重复告警。
+- 推送文案**必须写明主网版本与上线时间**：读 `state_getRuntimeVersion` + `chain_getHeader`，已核实 v509 于 **2026-12-18 16:00:54 UTC / set_code 区块 9,750,433** 上线（引入三阶段 emission 加权，上线时 FlowGate=false、PriceGate=true、λ=0）。当前主网跑 **v604**（区块 9,833,740），v509 之后的版本未登记上线时间就**如实标注**，不编造。
+- 变化项附带影响解释（流门开启 = 排放从「按价格门」改为「价格门 × 资金流排名」，所有子网估值逻辑要重新校准）。
+
+### 线上实测（2026-12-30）
+
+- 修复后社区日报 12-29 重新生成并推送成功：3460 字，覆盖 18 个子网，截断检测通过，结尾完整。
+- FlowGate 基线：FlowGate=关闭 / PriceGate=开启 / λ=1 / T=50 / 起始块 9,750,434 / 参考位次 48。
+  （注意 λ 已从上线的 0 变为 1，即成熟价格折扣已开到最强档，但流门仍未激活——排放口径变化的两道门里只开了第一道。）
+- 自愈实测：人为还原故障配置后执行 `_selfheal_once()`，成功清理 `deepseek_extra_params.thinking` 并留下备份；max_tokens 自愈从 5000 抬到 16000 且幂等（第二次调用正确返回"已达标，无需再抬"）。
+
+### 测试
+
+- 新增 `test_param_strip_v13087.py`（20 项）：线上报错文案逐字匹配、剥离顺序、仅 temperature 的旧场景、无可剥参数不误触发、401/upstream_400/429 不误入剥离分支、配置已清理、配额已上调
+- 新增 `test_selfheal_flowgate_v13087.py`（47 项）：失败归类（含线上原文）、7 类故障不误判、重推账本防死循环、重推白名单、U64F64/bool/u64/u32 解码、变化检测浮点容差、告警文案含版本与区块、状态落盘与坏文件容错
+- 更新 `test_llm_channel_fallback_v13069.py`、`test_digest_qa_route_v13061.py` 版本断言
+- 回归：`test_conflict_replace_v13086`(22)、`test_confirm_norepeat_v1302`(19)、`test_groupmsg_receipt_v1307`(16)、`test_temperature_fallback_v13048`(11)、`test_digest_qa_v13056`(37)、`test_tg_group_body_gate_v13026`(17)、`test_people_meta_v13018`(30)、`test_digest_format_v13035`(12) 全绿
 
 ---
 

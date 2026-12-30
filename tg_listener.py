@@ -1357,6 +1357,14 @@ _BUSY_LOCK = threading.Lock()
 # 此时点群日报被旧逻辑直接丢弃，用户只看到「上一个任务仍在执行中」，
 # 以为机器人坏了。现在排队，前序结束自动执行，无需重复发命令。
 _PIPELINE_QUEUE = []
+# v1.30.87 自愈重推的账本：同一个 (args, chat_id) 只自动重试一次。
+# 放在进程内存里而不是文件：机器人重启后允许再试一次是合理的，
+# 且避免一个临时故障在磁盘上留下永久的「不许重试」标记。
+_HEAL_RETRIED = set()
+_HEAL_RETRY_LOCK = threading.Lock()
+# 重推前等一会儿：让当前失败的调用彻底收尾、执行锁释放，
+# 太急会和 _pump_queue 抢锁（实测 2 秒太短，5 秒足够 worker 走完 finally）
+_HEAL_RETRY_DELAY = 5.0
 
 
 def _kill_proc_tree(proc):
@@ -1387,6 +1395,282 @@ def _daily_push_flags(out):
     回执必须据此说话，不能只凭「XX日报完成」就声称已推送。
     """
     return ("飞书推送完成" in out, "Telegram 推送分片" in out)
+
+
+# ===================== 流水线失败自动诊断与自愈（v1.30.87） =====================
+#
+# 2026-12-30 事故暴露的问题：社区日报因为网关参数变更（thinking → temperature 硬约束）
+# 整份失败，用户只收到一句「❌ 社区日报生成失败」，得人工去翻 run.log 才能定位。
+# 用户要求：监听侧要能自动排查原因、能修的直接修掉并重推，且第一时间在 TG 说明正在修。
+#
+# 设计原则：
+#   ① 只自动修「确定安全、可逆、有已知解法」的问题（配置类 / 网关参数类），
+#      绝不自动改代码、不自动改用户偏好、不自动删文件；
+#   ② 每类自愈都要有「改了哪个文件、原值是什么」的留痕，改完写日志；
+#   ③ 同一个任务最多自愈重试 1 次，避免循环烧钱（AI 调用按次计费）；
+#   ④ 修不了就如实说「已自动排查，需要人工介入」，并给出具体文件行号与建议动作，
+#      不许含糊其辞、不许假装已修复。
+
+# 自愈动作登记：name -> (说明, 修复函数)。修复函数返回 (是否改动, 改动说明)
+_SELFHEAL_MAX_RETRY = 1
+
+# 流水线失败原因 → (类别, 给人看的解释, 自愈动作名或 None)
+_FAIL_RULES = [
+    # 网关/模型参数类：v1.30.87 的 call_llm 已能自愈大部分，这里兜住更绕的变体
+    (r"temperature must be|invalid temperature|only 0\.6 is allowed",
+     "llm_param",
+     "模型网关拒绝请求参数（temperature/thinking 约束冲突）",
+     "fix_llm_params"),
+    (r"HTTP 错误 40[013]|invalid api key|Unauthorized|authentication",
+     "llm_auth",
+     "调用大模型失败：key 无效或额度耗尽",
+     None),
+    (r"返回空正文|finish_reason=length|deepseek_max_tokens",
+     "llm_trunc",
+     "模型输出被截断（思考 token 挤占输出配额）",
+     "raise_max_tokens"),
+    (r"连续两次未输出完整正文|连续两次输出被截断|拒绝推送",
+     "digest_gate",
+     "日报正文质量闸门连续两次未通过（残篇/元说明）",
+     None),
+    (r"dtt 登录已失效|登录已失效|请在\s*Edge\s*重新登录",
+     "dtt_auth",
+     "dtt 登录态失效，需要人工在 Edge 里重新登录",
+     None),
+    (r"守护离线|连接 19223|CDP|守护启动失败",
+     "dtt_guard",
+     "dtt 浏览器守护离线且自动拉起失败",
+     None),
+    (r"timeout|timed out|TimeoutError",
+     "network_timeout",
+     "网络请求超时（代理抖动或远端无响应）",
+     None),
+    (r"SSL|EOF|ConnectionReset|Connection reset|SSLEOF",
+     "network_ssl",
+     "网络传输中断（SSL EOF / 连接被重置）",
+     None),
+    (r"taostats|429|rate limit",
+     "api_quota",
+     "外部 API 限流或额度不足（Taostats）",
+     None),
+    (r"JSONDecode|Expecting value|json.decoder",
+     "parse_err",
+     "返回内容不是合法 JSON（多为网关错误页或截断响应）",
+     None),
+    (r"磁盘|No space|PermissionError|拒绝访问",
+     "fs_err",
+     "文件读写失败（磁盘空间或权限问题）",
+     None),
+]
+
+
+def _diag_failure(out, args):
+    """从子进程输出里定位失败原因，返回结构化诊断。
+
+    返回 {kind, human, heal, hint, evidence}
+      kind     机器可读类别
+      human    一句话人话原因（直接发给用户）
+      heal     可用的自愈动作名（None 表示只能人工处理）
+      hint     给人看的下一步怎么做
+      evidence 命中的原始报错片段（截断，便于人工复核）
+
+    选取规则：**按 _FAIL_RULES 的先后顺序取第一个命中的规则**，而不是「文中最后
+    出现的那个」。因为泛化规则（HTTP 错误 40x、timeout）几乎必然命中，而根因
+    规则（temperature 冲突、登录失效）只会在真出问题时出现——若按位置取最后一条，
+    根因永远被泛化规则吃掉（2026-12-30 实测：temperature 冲突被误判成 key 失效）。
+    """
+    text = out or ""
+    hits = []
+    for pat, kind, human, heal in _FAIL_RULES:
+        m = re.search(pat, text, re.I)
+        if m:
+            # 取该行原文做证据，最长 220 字，去掉换行
+            start = text.rfind("\n", 0, m.start()) + 1
+            end = text.find("\n", m.end())
+            ev = text[start:end if end > 0 else m.end() + 80].strip().replace("\n", " ")
+            hits.append({"kind": kind, "human": human, "heal": heal,
+                         "evidence": ev[:220], "pos": m.start()})
+    if not hits:
+        tail = _clean_tail(text, 400)
+        return {"kind": "unknown", "human": "未能自动定位原因（未命中已知错误模式）",
+                "heal": None, "evidence": tail,
+                "hint": "详见 run.log；把日志尾部发我，我补一条诊断规则进去。"}
+    main = hits[0]   # 规则表本身就是优先级表，第一个命中即根因
+    hints = {
+        "llm_param": "已尝试剥离冲突参数并重推；若仍失败，可能是网关换了限制，需要更新 config 的 extra_params。",
+        "llm_auth": "检查 config.json 的 deepseek_api_key 是否有效、额度是否充足。",
+        "llm_trunc": "已尝试抬高 max_tokens；若反复触顶说明输入太长，需要减少注入的历史参考。",
+        "digest_gate": "模型连续两次没给出完整正文。多半是输入过长或模型临时异常，重发命令可再试；多次失败请换模型档案。",
+        "dtt_auth": "在真人 Edge 里重新登录 dtt 后重发命令；或检查 config 里的 dtt 账号密码。",
+        "dtt_guard": "确认 Edge 能正常启动、没有被其它窗口占用 9444 端口。",
+        "network_timeout": "多为代理抖动，稍后重发命令即可；若持续，检查 127.0.0.1:7890 代理是否可用。",
+        "network_ssl": "代理链路被中断，重发命令通常可恢复。",
+        "api_quota": "Taostats 单 key 额度用尽，等冷却或加第二把 key。",
+        "parse_err": "上游返回了非 JSON（常见于网关 5xx 错误页），重发命令通常可恢复。",
+        "fs_err": "检查磁盘剩余空间与 exports/ cache/ 目录权限。",
+    }
+    main["hint"] = hints.get(main["kind"], main.get("hint") or "")
+    return main
+
+
+def _cfg_backup_and_write(path, new_text, why):
+    """写配置前先备份，返回备份文件路径。
+
+    配置是有状态的用户数据，任何自动改写都必须可回滚——出问题时用户能立刻恢复。
+    """
+    import shutil
+    import datetime as _dt
+    bak = "%s.bak-%s" % (path, _dt.datetime.now().strftime("%Y%m%d%H%M%S"))
+    try:
+        shutil.copy(path, bak)
+    except Exception as e:
+        log("配置备份失败（继续修改）：%s" % e)
+        bak = ""
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(new_text)
+    log("🛠 自动修复：%s（原文件已备份 %s）" % (why, bak or "失败"))
+    return bak
+
+
+def _heal_fix_llm_params(args, out):
+    """自愈①：清掉 config 里会被网关拒绝的 extra_params（thinking / temperature）。
+
+    v1.30.87 的 call_llm 已经能在运行期剥离这些参数，但配置里留着它们仍然会让
+    每一次调用都多一次 400 往返（每次几百 ms~1s），而且一旦剥离逻辑覆盖不到的
+    新变体出现，整份日报会直接失败。所以配置层也一并清掉，从源头断掉。
+    """
+    import json
+    path = os.path.join(HERE, "config.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            conf = json.load(f)
+    except Exception as e:
+        return False, "读 config.json 失败：%s" % e
+    changed = []
+    extra = conf.get("deepseek_extra_params")
+    if isinstance(extra, dict):
+        for k in ("thinking", "enable_thinking", "temperature", "reasoning_effort"):
+            if k in extra:
+                extra.pop(k, None)
+                changed.append("deepseek_extra_params.%s" % k)
+    for i, pr in enumerate(conf.get("llm_profiles") or []):
+        pe = pr.get("extra_params")
+        if isinstance(pe, dict):
+            for k in ("thinking", "enable_thinking", "temperature", "reasoning_effort"):
+                if k in pe:
+                    pe.pop(k, None)
+                    changed.append("llm_profiles[%d].%s" % (i, k))
+    if not changed:
+        return False, "config 里没有可清的可疑参数（问题在运行期参数，call_llm 已自动剥离）"
+    _cfg_backup_and_write(path, json.dumps(conf, ensure_ascii=False, indent=2) + "\n",
+                          "清理网关拒绝的参数：%s" % ", ".join(changed))
+    return True, "已清理配置参数 %d 处：%s" % (len(changed), ", ".join(changed[:4]))
+
+
+def _heal_raise_max_tokens(args, out):
+    """自愈②：把 max_tokens 抬到能容下「思考 + 正文」的水平。
+
+    网关拒绝 thinking 之后模型回到原生思考模式，思考 token 与正文抢同一份额度
+    （实测一次日报思考就吃掉 1874 token）。全局 5000 明显不够，抬到 16000
+    与社区日报的临时配额对齐，并把 config 的默认值一并提高，避免下次又撞。
+    """
+    import json
+    path = os.path.join(HERE, "config.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            conf = json.load(f)
+    except Exception as e:
+        return False, "读 config.json 失败：%s" % e
+    cur = int(conf.get("deepseek_max_tokens", 2500) or 2500)
+    target = 16000
+    if cur >= target:
+        return False, "max_tokens 已是 %d，无需再抬（触顶可能来自输入过长）" % cur
+    conf["deepseek_max_tokens"] = target
+    _cfg_backup_and_write(path, json.dumps(conf, ensure_ascii=False, indent=2) + "\n",
+                          "max_tokens %d → %d（为思考 token 留余量）" % (cur, target))
+    return True, "max_tokens 已从 %d 抬到 %d" % (cur, target)
+
+
+_HEALERS = {
+    "fix_llm_params": _heal_fix_llm_params,
+    "raise_max_tokens": _heal_raise_max_tokens,
+}
+
+
+def _selfheal_once(args, out):
+    """按诊断结果执行一次自愈。返回 (是否改动, 说明)。"""
+    diag = _diag_failure(out, args)
+    heal = diag.get("heal")
+    if not heal:
+        return False, "该故障类型无可自动修复动作（%s）" % diag["kind"]
+    fn = _HEALERS.get(heal)
+    if not fn:
+        return False, "自愈动作 %s 未实现" % heal
+    try:
+        return fn(args, out)
+    except Exception as e:
+        log("自愈动作 %s 执行异常：%s" % (heal, e))
+        return False, "自愈动作执行异常：%s" % e
+
+
+def _heal_report(diag, healed, heal_note):
+    """把诊断结果拼成给用户看的 TG 文案（简洁、说清「修了什么 / 还要人做什么」）。"""
+    lines = ["🔍 自动排查：%s" % diag.get("human", "未能定位")]
+    ev = (diag.get("evidence") or "").strip()
+    if ev:
+        lines.append("　证据：%s" % (ev[:150] + ("…" if len(ev) > 150 else "")))
+    if healed:
+        lines.append("🛠 已自动修复：%s" % heal_note)
+        lines.append("♻️ 正在自动重推，完成后单独汇报结果。")
+    else:
+        lines.append("⚠️ 无法自动修复：%s" % heal_note)
+        if diag.get("hint"):
+            lines.append("👉 需要你处理：%s" % diag["hint"])
+    return "\n".join(lines)
+
+
+# 用户提到的「日报 / 子网重要事件跟踪报告」这类会自动修复重推的任务。
+# 只对这几类做自愈重推：它们失败=用户拿不到当期报告，值得自动再跑一次；
+# 而 /归档、/知识库更新 这类失败再跑一次成本高且可能写坏档案，交给人工。
+_HEAL_RETRYABLE = {"community", "tg_group", "daily", "research"}
+
+
+def _is_pure_report(args):
+    """这个任务是「用户要的成品报告」吗（决定失败文案要不要更详细）。"""
+    return bool(args) and args[0] in _HEAL_RETRYABLE
+
+
+def _schedule_heal_retry(args, chat_id, diag, heal_note):
+    """自愈成功后，延后一点时间在原线程之外重跑同一条命令。
+
+    为什么要新开线程而不是直接在这里重跑：
+      _run_pipeline_sync 此时还占着执行锁（_BUSY），直接递归会和自己抢锁；
+      用新线程 + 小延迟，让当前调用先正常结束、由 _pump_queue 释放锁，再启动重试。
+    只重试一次：_HEAL_RETRY_LOCK 记录 (args, chat_id) 已重试过，避免死循环烧钱。
+    """
+    key = (tuple(args), str(chat_id))
+    with _HEAL_RETRY_LOCK:
+        if key in _HEAL_RETRIED:
+            safe_send(chat_id, "⚠️ 该任务本次已自动重试过一次，仍失败就不再自动重跑。\n"
+                              "请按上面的「需要你处理」修好后重发命令。")
+            return False
+        _HEAL_RETRIED.add(key)
+
+    def _delayed():
+        time.sleep(_HEAL_RETRY_DELAY)
+        try:
+            safe_send(chat_id, "♻️ 开始自动重推（本次仅重试一次）…")
+            run_pipeline(args, chat_id, quiet=True, healing=True)
+        except Exception as e:
+            log("自愈重推启动失败：%s" % e)
+            safe_send(chat_id, "❌ 自动重推启动失败：%s" % e)
+
+    threading.Thread(target=_delayed, daemon=True).start()
+    log("♻️ 已排定自愈重推（%.0fs 后）：%s ｜ %s"
+        % (_HEAL_RETRY_DELAY, " ".join(args), heal_note))
+    return True
+
+
 
 
 def _daily_receipt(out, args):
@@ -1455,8 +1739,12 @@ def _daily_receipt(out, args):
     return "✅ 已完成：%s" % " ".join(args)
 
 
-def _run_pipeline_sync(args, chat_id):
-    """真正执行流水线（同步逻辑，供后台线程调用）。"""
+def _run_pipeline_sync(args, chat_id, healing=False):
+    """真正执行流水线（同步逻辑，供后台线程调用）。
+
+    healing=True 表示这是「自愈修复之后的自动重推」，本次绝不再触发新的自愈，
+    否则一旦修复无效就会「失败→修→重推→失败→再修」无限循环。
+    """
     cmd = [sys.executable, os.path.join(HERE, "pipeline.py")] + args
     # 强制子进程以 UTF-8 输出：中文 Windows 默认 GBK，父进程按 UTF-8 解码会变乱码
     env = dict(os.environ)
@@ -1566,28 +1854,47 @@ def _run_pipeline_sync(args, chat_id):
             mode = "\n🔧 %s" % mm.group(1)
         safe_send(chat_id, "✅ 已完成：%s%s%s" % (" ".join(args), stat, mode))
     else:
-        # 失败才回传错误尾部（清洗乱码、只留最后几行有意义的）
+        # v1.30.87：失败时先自动诊断。能修的先修、修完立即告诉用户在重推；
+        # 修不了也要说清「是哪一类问题、该动哪个文件」，而不是丢一句「失败」。
+        diag = _diag_failure(out, args)
+        log("❌ 流水线失败归类：%s（%s）｜证据：%s"
+            % (diag["kind"], diag["human"], (diag.get("evidence") or "")[:180]))
+        healed, heal_note = False, ""
+        if diag.get("heal") and not healing:
+            healed, heal_note = _selfheal_once(args, out)
+        elif healing:
+            heal_note = "本次已是自愈后的重试，不再重复修复（避免循环）"
+        if healed:
+            # 第一时间告知用户「我在修 / 修好了 / 正在重推」，不让它干等着看失败提示
+            preview = "🔧 正在自动修复并重推，请稍等…"
+            safe_send(chat_id, "❌ 生成失败\n%s\n\n%s"
+                      % (diag.get("human", ""), preview))
+            log("🛠 自愈成功，准备重推：%s" % " ".join(args))
+            _schedule_heal_retry(args, chat_id, diag, heal_note)
+            return
         tail = _clean_tail(out)
+        rep = _heal_report(diag, False, heal_note)
+        pure = _is_pure_report(args)
         if args and args[0] == "community":
-            hint = ("\n💡 若是「连接 19223 / 守护离线」，取数时已尝试自动拉起 Edge 守护；"
-                    "仍失败请确认 Edge 可启动、dtt 账号密码正确（config 本地配置），详见 run.log。")
-            safe_send(chat_id, "❌ 社区日报生成失败\n%s%s" % (tail or "（无输出，详见 run.log）", hint))
+            safe_send(chat_id, "❌ 社区日报生成失败\n%s\n\n%s"
+                      % (rep, tail or "（无输出，详见 run.log）"))
             return
         if args and args[0] == "tg_group":
-            hint = ("\n💡 若是「连接 19223 / 守护离线」，取数时已尝试自动拉起 Edge 守护；"
-                    "若报「登录已失效」，请在 Edge 重新登录 dtt 或检查 config 凭据。详见 run.log。")
-            safe_send(chat_id, "❌ TG群日报生成失败\n%s%s" % (tail or "（无输出，详见 run.log）", hint))
+            safe_send(chat_id, "❌ TG群日报生成失败\n%s\n\n%s"
+                      % (rep, tail or "（无输出，详见 run.log）"))
             return
-        safe_send(chat_id, "❌ 失败：%s\n%s" % (" ".join(args), tail or "（无输出，详见 run.log）"))
+        safe_send(chat_id, "❌ 失败：%s\n%s\n%s"
+                  % (" ".join(args), rep, tail or "（无输出，详见 run.log）"))
 
 
-def _pipeline_worker(args, chat_id):
+def _pipeline_worker(args, chat_id, healing=False):
     """后台线程主体：任何异常都在这里消化，绝不向外抛到主循环。
 
     结束时调用 _pump_queue()：先释放执行锁，再自动拉起队列里的下一个任务。
+    healing=True 表示这是自愈后的重推，不再触发新的自愈（见 _run_pipeline_sync）。
     """
     try:
-        _run_pipeline_sync(args, chat_id)
+        _run_pipeline_sync(args, chat_id, healing=healing)
     except Exception as e:
         # 走到这里说明**流水线本身**真的出错了（子进程崩溃/启动失败等）。
         # 回执发送已由 safe_send 兜住，不会再拿网络超时冒充任务失败。
@@ -1629,7 +1936,7 @@ def _queue_has(args, chat_id):
                for a, c, _q, _m in _PIPELINE_QUEUE)
 
 
-def run_pipeline(args, chat_id, quiet=False, start_msg=None):
+def run_pipeline(args, chat_id, quiet=False, start_msg=None, healing=False):
     """触发流水线：后台线程执行，监听主循环立刻继续收指令。
 
     busy 时不再丢弃请求，而是入队；前一个任务结束由 _pump_queue 自动拉起。
@@ -1638,6 +1945,7 @@ def run_pipeline(args, chat_id, quiet=False, start_msg=None):
     一次能卡 4-10 秒，两条回执就是白等十几秒（2026-11-10 实测）。
     start_msg：排队场景下「真正开始执行时」才发的自定义回执（如群日报选群提示），
                入队瞬间不发，避免「正在总结 + 仍在排队」自相矛盾。
+    healing：自愈重推专用，透传到 worker 表示「本次不要再触发自愈」。
     """
     global _BUSY
     args = list(args)
@@ -1651,10 +1959,10 @@ def run_pipeline(args, chat_id, quiet=False, start_msg=None):
         else:
             _BUSY = True
             started_now = True
-    return _run_or_report(args, chat_id, quiet, start_msg, started_now)
+    return _run_or_report(args, chat_id, quiet, start_msg, started_now, healing=healing)
 
 
-def _run_or_report(args, chat_id, quiet, start_msg, started_now):
+def _run_or_report(args, chat_id, quiet, start_msg, started_now, healing=False):
     """根据是否立即启动，发对应回执并启动线程。"""
     if not started_now:
         pos = len(_PIPELINE_QUEUE)
@@ -1676,8 +1984,9 @@ def _run_or_report(args, chat_id, quiet, start_msg, started_now):
             safe_send(chat_id, "⏳ 开始执行：%s" % " ".join(args))
         except Exception as e:
             log("发送开始提示失败（忽略）：%s" % e)
-    threading.Thread(target=_pipeline_worker, args=(args, chat_id), daemon=True).start()
-    log("已在后台线程启动流水线：%s" % " ".join(args))
+    threading.Thread(target=_pipeline_worker, args=(args, chat_id),
+                     kwargs={"healing": healing}, daemon=True).start()
+    log("已在后台线程启动流水线：%s%s" % (" ".join(args), "（自愈重推）" if healing else ""))
     return "started"
 
 
@@ -1788,10 +2097,27 @@ def _start_community_scheduler():
         log("社区日报排程启动失败（忽略，手动 python pipeline.py community 仍可用）：%s" % e)
 
 
+def _start_flowgate_scheduler():
+    """启动 FlowGate / emission 开关的链上轮询（监听启动时调用一次）。
+
+    与其它调度器的区别：这个只读链、不占执行锁、不写档案，所以即使日报正在跑
+    也照常轮询（一次 batch 读，开销极小）。推送走群消息而非回执接口，
+    因为它是「事件通知」而不是「指令回执」。
+    """
+    try:
+        import flowgate_watch as FW
+        FW.start_thread(
+            P._CFG,
+            notify=lambda t: send(P._CFG.get("telegram_chat_id") or _last_chat_id(), t),
+            log=log,
+        )
+    except Exception as e:
+        log("FlowGate 监控启动失败（忽略，手动 python flowgate_watch.py 仍可用）：%s" % e)
+
+
 def _last_chat_id():
     """没有配置 telegram_chat_id 时，退回到最近一次收到指令的会话。"""
     return _LAST_CHAT_ID[0] if _LAST_CHAT_ID[0] else ""
-
 
 _LAST_CHAT_ID = [""]
 
@@ -2946,6 +3272,10 @@ def main():
     # 社区日报 v1.20.0 起改为命令触发（python pipeline.py community），不再定时推送。
     # 若用户日后在 config 里手动把 community_auto 设 true，可取消下一行注释恢复调度。
     # _start_community_scheduler()
+    # v1.30.87：FlowGate 开关监控。Runtime V509 引入资金流门但默认关闭，
+    # root 调 sudo_enable_flow_gate 后全网排放口径会变（且该调用**不上抛事件**，
+    # 只能轮询存储发现）。每 10 分钟读一次，值变化即推 TG。
+    _start_flowgate_scheduler()
 
     last_hb = time.time()
     last_ver_check = time.time()

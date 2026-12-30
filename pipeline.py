@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.86"
+__version__ = "1.30.87"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -2819,7 +2819,10 @@ def call_llm(cfg, text_block, system_prompt=None, tries=3, budget=None):
     if isinstance(extra, dict):
         payload.update(extra)
     body = json.dumps(payload).encode("utf-8")
-    temp_retried = False   # v1.30.48：温度被拒时去掉再试一次（确定性参数错误，无需等）
+    # v1.30.87：可被网关拒绝、需要逐层剥离的参数。中转网关会随时收紧对某些参数的
+    # 限制，且同类错误可能连环出现（temperature 被拒 → 去掉后 thinking 又被拒），
+    # 所以按参数逐个剥离、每个只剥一次，避免死循环。
+    _stripped = set()
     last = None
     op = _opener_for(url)   # 国内 LLM 直连、其余走代理，避免被 Clash 节点 502
     # v1.30.69 网络层通道兜底：主通道（代理/直连）遇到 SSL EOF、connection reset、
@@ -2873,16 +2876,30 @@ def call_llm(cfg, text_block, system_prompt=None, tries=3, budget=None):
             _upstream_glitch = ("upstream_400" in _low or "upstream_500" in _low
                                 or "server_error" in _low
                                 or ("invalid request" in _low and e.code == 400))
-            # v1.30.48：模型强制专用温度时，显式 temperature 会被 400 拒
-            # （「invalid temperature: only 0.6/1 is allowed」），去掉即可成功；
-            # 立即重试一次，不走 10s 退避，也不消耗额外尝试次数。
-            if (e.code == 400 and "invalid temperature" in _low
-                    and "temperature" in payload and not temp_retried):
-                temp_retried = True
-                payload.pop("temperature", None)
-                body = json.dumps(payload).encode("utf-8")
-                log("  ↳ %s 拒绝自定义 temperature，改走模型默认值重试" % model)
-                continue
+            # v1.30.48 / v1.30.87：中转网关对某些参数有「模型专用硬约束」，传什么值都可能被拒，
+            # 甚至两条规则自相矛盾——2026-12-30 实测 kimi-k3.1-pro：
+            #   带 thinking → 「temperature must be 1 for kimi-k3.1-pro」
+            #   真传 1     → 「invalid temperature: only 0.6 is allowed」
+            #   不带 thinking → 正常返回
+            # 同一请求里两条断言互相否定，说明该链路把两个参数绑死了，唯一解是把
+            # 触发换链路的参数整个剥掉，让网关走它自己的默认链路（实测不带即成功）。
+            # 剥参数优先顺序：thinking（换链路的开关）→ temperature → 其他。
+            # 每个参数只剥一次，剥完仍报同类错说明不是它的问题，交给下面正常处理。
+            if (400 <= e.code < 500 and e.code != 429 and not _upstream_glitch
+                    and ("temperature" in _low or "thinking" in _low
+                         or "reasoning" in _low or "enable_thinking" in _low)):
+                victim = None
+                for _p in ("thinking", "temperature", "reasoning_effort", "enable_thinking"):
+                    if _p in payload and _p not in _stripped:
+                        victim = _p
+                        break
+                if victim:
+                    _stripped.add(victim)
+                    payload.pop(victim, None)
+                    body = json.dumps(payload).encode("utf-8")
+                    log("  ↳ %s 拒绝参数 %s（%s），剥离后立即重试"
+                        % (model, victim, detail[:70]))
+                    continue
             if 400 <= e.code < 500 and e.code != 429 and not _upstream_glitch:
                 raise RuntimeError(last)
         except urllib.error.URLError as e:

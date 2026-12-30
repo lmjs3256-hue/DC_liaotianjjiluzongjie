@@ -1093,7 +1093,12 @@ def run_community_day(cfg, day_str, log=print, push=True):
     # （本地 5000）会被截断、连「一句话总结」都丢掉。这里只给社区日报临时提高上限，
     # 不动全局配置（用 cfg 副本，避免污染其它任务）。
     gen_cfg = dict(cfg)
-    gen_cfg["deepseek_max_tokens"] = max(int(cfg.get("deepseek_max_tokens", 2500) or 2500), 8000)
+    # v1.30.87：从 8000 提到 16000。原因：中转网关今天起会拒绝 thinking 参数，
+    # 一旦被剥离，模型就回到「先思考再回答」的原生模式——实测同一次调用里思考
+    # 已占 1874 token，而日报正文本身要 5000~7000。8000 的总配额里思考吃掉 20~25%，
+    # 极易在正文中途触顶，又被截断闸门打回去重写，等于白烧一次调用。
+    # 实测该端点接受 max_tokens=16000，留足余量（正文 8000 + 思考 4000 + 缓冲）。
+    gen_cfg["deepseek_max_tokens"] = max(int(cfg.get("deepseek_max_tokens", 2500) or 2500), 16000)
     digest = P.call_llm(gen_cfg, text_block, system_prompt=COMMUNITY_SYSTEM_PROMPT)
     # 正文闸门（v1.30.18）：社区日报走 call_llm 直生，没有 DC 日报那道闸门。
     # kimi-k3.1-pro 偶发只回几十 token 的元说明（「我已将…梳理成日报」），

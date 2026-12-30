@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.91"
+__version__ = "1.30.92"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -3176,6 +3176,23 @@ def sanitize_digest(text):
     return txt
 
 
+# 群内当日没有任何实质消息时，日报不是模型生成的，而是这条固定占位稿。
+# 它只有几十字，天然过不了 _looks_like_daily_body 的 150 字下限——这**不是缺陷**：
+# 闸门是给「模型可能吐残篇」的路径把关的，占位稿根本不走模型。
+# 把文案抽成常量，生成处与测试共用同一判据，避免测试再去按文件名硬编码排除
+# （原来只排除了 rao_2026-12-09 一个文件，12-22/12-23 又空日出稿后立刻变红）。
+EMPTY_DAY_NOTICE_FMT = "📭 %s 频道 %s 当日无与 Bittensor 子网/重要成员相关的实质讨论。"
+
+
+def _is_empty_day_notice(text):
+    """这份稿子是不是「当日无实质讨论」的占位稿（不是模型生成的日报正文）。"""
+    s = re.sub(r"\s", "", text or "")
+    if not s:
+        return False
+    # 只认开头这一段特征：后面还会被追加「--- / 令牌：m/n · 次数：x/y」页脚
+    return s.startswith("📭") and "当日无与Bittensor子网/重要成员相关的实质讨论" in s
+
+
 def _looks_like_daily_body(text):
     """判断模型返回的是不是一份完整日报正文（防止元说明/思考过程被当正文推送）。
 
@@ -5446,7 +5463,7 @@ def run_one_day(cfg, after_dt, before_dt):
     if not items:
         results.append({
             "label": "",
-            "digest": "📭 %s 频道 %s 当日无与 Bittensor 子网/重要成员相关的实质讨论。" % (channel_name, day_str),
+            "digest": EMPTY_DAY_NOTICE_FMT % (channel_name, day_str),
             "cfg": cfg,
         })
     elif profiles:

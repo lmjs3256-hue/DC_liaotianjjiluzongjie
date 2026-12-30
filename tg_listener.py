@@ -1933,7 +1933,7 @@ def _pump_queue():
         if nxt:
             _BUSY = True
     if nxt:
-        nargs, nchat, nquiet, start_msg = nxt
+        nargs, nchat, nquiet, start_msg, nhealing = nxt
         try:
             if start_msg:
                 safe_send(nchat, start_msg)
@@ -1941,14 +1941,16 @@ def _pump_queue():
                 safe_send(nchat, "⏳ 排队任务开始执行：%s" % " ".join(nargs))
         except Exception:
             pass
-        threading.Thread(target=_pipeline_worker, args=(nargs, nchat), daemon=True).start()
-        log("已从队列拉起流水线：%s（剩余 %d 个）" % (" ".join(nargs), len(_PIPELINE_QUEUE)))
+        threading.Thread(target=_pipeline_worker, args=(nargs, nchat),
+                         kwargs={"healing": nhealing}, daemon=True).start()
+        log("已从队列拉起流水线：%s%s（剩余 %d 个）"
+            % (" ".join(nargs), "（自愈重推）" if nhealing else "", len(_PIPELINE_QUEUE)))
 
 
 def _queue_has(args, chat_id):
     """同一会话的同款任务是否已在队列（防按钮连点排满重复导出）。"""
     return any(a == list(args) and str(c) == str(chat_id)
-               for a, c, _q, _m in _PIPELINE_QUEUE)
+               for a, c, _q, _m, _h in _PIPELINE_QUEUE)
 
 
 def run_pipeline(args, chat_id, quiet=False, start_msg=None, healing=False):
@@ -1969,7 +1971,10 @@ def run_pipeline(args, chat_id, quiet=False, start_msg=None, healing=False):
             if _queue_has(args, chat_id):
                 log("流水线忙且同类任务已排队，忽略重复提交：%s" % " ".join(args))
                 return "duplicate"
-            _PIPELINE_QUEUE.append((args, chat_id, quiet, start_msg))
+            # healing 必须一起入队：自愈重推碰到「正忙」时若丢掉这个标志，
+            # 排队拉起后 healing 变 False，会再触发一次自愈判定——白烧一整轮流水线，
+            # 还会补发一句「该任务本次已自动重试过一次」，和实际只重试一次相矛盾。
+            _PIPELINE_QUEUE.append((args, chat_id, quiet, start_msg, healing))
             started_now = False
         else:
             _BUSY = True

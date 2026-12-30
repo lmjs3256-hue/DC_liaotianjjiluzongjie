@@ -63,10 +63,20 @@ ck(P._looks_like_daily_body(think_mix) is False, "自检式英文短语命中 2 
 import glob
 daily = [p for p in glob.glob("exports/*.digest.txt")
          if re.search(r"(dtao|rao)_\d{4}-\d{2}-\d{2}\.digest\.txt$", os.path.basename(p))]
-ok = sum(1 for p in daily
-         if os.path.basename(p) != "rao_2026-12-09.digest.txt"
-         and P._looks_like_daily_body(open(p, encoding="utf-8").read()))
-ck(ok == len(daily) - 1, "历史普通日报全部通过闸门（不误伤）", "ok=%d/%d" % (ok, len(daily) - 1))
+# 分母里只剔「当日无实质讨论」的占位稿：它不是模型生成的日报，压根不走闸门
+# （见 _is_empty_day_notice）。原来这里还按文件名排除了 rao_2026-12-09，
+# 但那个文件后来被重总结成了一份 3477 字的正常日报、本身就能过闸门，
+# 于是这条硬编码排除就成了永远不生效的死条件——一并删掉。
+# 教训：按文件名排除历史事故产物，事故被修好后条件就失效了，而空日出稿又会
+# 把测试重新打红（12-22/12-23 就是这么来的）。改成按性质排除，才不随数据变化。
+real = [p for p in daily
+        if not P._is_empty_day_notice(open(p, encoding="utf-8").read())]
+ok = sum(1 for p in real if P._looks_like_daily_body(open(p, encoding="utf-8").read()))
+ck(ok == len(real), "历史普通日报全部通过闸门（不误伤）", "ok=%d/%d" % (ok, len(real)))
+# 顺带确认占位稿确实被识别成占位稿，而不是被漏判成「坏稿」
+_ph = [p for p in daily if P._is_empty_day_notice(open(p, encoding="utf-8").read())]
+ck(all(not P._looks_like_daily_body(open(p, encoding="utf-8").read()) for p in _ph),
+   "占位稿按性质排除（不是硬编码文件名），共 %d 个" % len(_ph))
 
 # ===== 2) 畸形初稿下校对稿不被误判缩水 =====
 P.log = lambda *a, **k: None

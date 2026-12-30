@@ -59,7 +59,14 @@ T.send_async = lambda chat, text, **kw: sent.append((chat, text))
 gate = threading.Event()
 
 
-def fake_run(args, chat_id):
+def fake_run(args, chat_id, healing=False):
+    """签名必须跟 `_run_pipeline_sync` 一致。
+
+    原来写的是 fake_run(args, chat_id)，v1.30.87 给 worker 加了 healing 透传后，
+    这里每次被调用都抛 TypeError 被 worker 的 except 吞掉，executed 一直是空的：
+    首 8 项断言连带失败，最后在 executed[1] 上 IndexError。测试红了一年没人管，
+    因为「看起来像排队机制坏了」，实际是 mock 签名没跟上。
+    """
     executed.append((list(args), chat_id))
     if len(executed) == 1:
         gate.wait(10)          # 第一个任务卡住，模拟 daily 仍在跑
@@ -117,6 +124,41 @@ for _ in range(100):
     time.sleep(0.05)
 check(not T._BUSY, "队列清空后执行锁正确释放")
 check(not T._PIPELINE_QUEUE, "队列已清空")
+
+# ---------------------------------------------------------------- healing 透传
+# 自愈重推碰到「正忙」会走排队。队列元组以前只存 4 个字段，healing 在这一步丢掉，
+# 排队拉起后 healing 变 False → 又触发一次自愈判定，白烧一整轮流水线。
+print("== 排队时 healing 标志不丢 ==")
+T._run_pipeline_sync = lambda args, chat_id, healing=False: executed.append(
+    (list(args), chat_id, healing))
+with T._BUSY_LOCK:
+    T._BUSY = False
+    T._PIPELINE_QUEUE.clear()
+executed.clear()
+
+# 占住锁，模拟「有任务正在跑」
+with T._BUSY_LOCK:
+    T._BUSY = True
+st = T.run_pipeline(["daily", "healme"], -100, quiet=True, healing=True)
+check(st == "queued", "自愈重推在忙时入队")
+check(len(T._PIPELINE_QUEUE) == 1 and T._PIPELINE_QUEUE[0][4] is True,
+      "队列元组里保留了 healing=True（实得 %r）"
+      % (T._PIPELINE_QUEUE[0][4] if T._PIPELINE_QUEUE else None))
+
+sent.clear()
+T._pump_queue()          # 释放锁并拉起排队任务
+for _ in range(100):
+    if executed:
+        break
+    time.sleep(0.02)
+check(len(executed) == 1 and executed[0][2] is True,
+      "拉起后 worker 收到的 healing 仍为 True（实得 %r）"
+      % (executed[0][2] if executed else None))
+for _ in range(100):
+    with T._BUSY_LOCK:
+        if not T._BUSY:
+            break
+    time.sleep(0.02)
 
 print("\n结果：%d 项失败" % len(failed))
 if failed:

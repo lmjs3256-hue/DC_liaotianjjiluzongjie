@@ -8,9 +8,59 @@
 | 新增功能（向后兼容） | `MINOR` +1 | 1.0.1 → 1.1.0 |
 | 不兼容变更（配置项/命令改动，需迁移） | `MAJOR` +1 | 1.1.0 → 2.0.0 |
 
-**当前版本：v1.30.91** ｜ 查看版本：`python pipeline.py --version`
+**当前版本：v1.30.92** ｜ 查看版本：`python pipeline.py --version`
 
 > 每次发版请做三件事：改 `__version__`、在 README 顶部更新版本行、在下方追加一条记录。
+
+---
+
+## v1.30.92 — 2026-12-30
+
+**清掉两个长期红着的测试：空日占位稿显式化 + 排队不丢 healing 标志**
+
+这两条从 added 那天起就红，一直被归到「既有问题、与本次无关」。真查下去，
+一条是测试判据不成立，另一条顺手挖出一个**真的会白烧一整轮流水线**的缺陷。
+
+### 1. `test_thinking_draft_guard_v13059` 长期 65/67
+
+失败的是 `rao_2026-12-22` / `rao_2026-12-23` 两个文件，内容都是：
+
+```
+📭 rao 频道 2026-12-22 当日无与 Bittensor 子网/重要成员相关的实质讨论。
+```
+
+这是群内当天没有任何实质消息时，`run_one_day` 直接生成的**固定占位稿**（`items`
+为空的分支），**不经过模型、也不经过闸门**。它 60 字，天然过不了闸门 150 字下限。
+测试的语义是「闸门别误伤真实日报」，拿占位稿来要求它是把分母搞错了。
+
+原测试用 `os.path.basename(p) != "rao_2026-12-09.digest.txt"` 按文件名排除，
+这种写法有两个问题：① 12-09 那个文件后来被重总结成 3477 字的正常日报，本身就能
+过闸门，这条排除早已是永远不生效的死条件；② 每出现一个空日本来就会多一条红。
+
+改为按**性质**排除：新增 `_is_empty_day_notice()` 与 `EMPTY_DAY_NOTICE_FMT`
+常量，生成处与测试共用同一判据，字面量只在定义处出现一次（防两处文案漂移）。
+
+### 2. `test_queue_heading_v1308` 排队机制 9 项失败 + IndexError
+
+`_pipeline_worker` 从 v1.30.87 起向 `_run_pipeline_sync` 传 `healing=healing`，
+而测试 mock 的 `fake_run(args, chat_id)` 不收这个参数——每次调用立刻抛
+`TypeError`，被 worker 的 `except` 吞成一行日志，于是 `executed` 永远是空列表：
+「首个任务进入执行」等 8 项连带失败，最后在 `executed[1]` 上 `IndexError`。
+看起来像排队机制整个坏了，实际是 mock 签名没跟上。
+
+修 mock 时发现真缺陷：**队列元组只存 4 个字段，没有 healing**。
+自愈重推如果碰上「流水线正忙、先入队」，`healing=True` 在 `_PIPELINE_QUEUE.append`
+这一步丢失，排队拉起后变成 `healing=False` → 又走一遍自愈判定 →
+白烧一整轮完整流水线，并补发一句与实际不符的「该任务本次已自动重试过一次」。
+现改为 5 字段，`_pump_queue` / `_queue_has` 同步，日志区分「（自愈重推）」。
+
+### 验收
+
+- `test_empty_day_notice_v13092.py` 23/23（新建）。
+- `test_thinking_draft_guard_v13059` 12 FAIL 0（原 10 PASS / 1 FAIL）。
+- `test_queue_heading_v1308` 0 项失败 / ALL PASS（原 9 项失败 + IndexError），
+  并补充 healing 正反两向透传断言。
+- 全量回归：无新增失败；`run.log` 0 行新增（`tg_listener.log` 的 1 行是真实监听心跳）。
 
 ---
 

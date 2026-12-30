@@ -118,6 +118,11 @@ P.subnet_mentions = lambda items: {}
 P._ensure_subnets_covered = lambda cfg, tb, d, m, **k: (d, False)
 P.scrub_unsupported_links = lambda d, items: (d, False)
 P.finalize_daily_digest = lambda d, log=None: d
+# v1.30.90：generate_digest 末尾新增「子网补写后收尾裁剪」，同样要关掉。
+# 真实稿 GOOD 有 3495 字、超过 1600 软上限，它会真的把稿子裁到 1939 字，
+# 让 `out == GOOD` 这条断言失败——而本测试要验证的是「初稿闸门有没有重试」，
+# 不是裁剪行为（裁剪见 test_trim_importance_v13090.py）。
+P.trim_to_limit = lambda d, hi, log_fn=None: d
 out = P.generate_digest(cfg, "原文块", "提示词", [])
 ck(out == GOOD, "初稿是英文草稿时重试得到健康稿")
 ck(seq["n"] >= 2, "初稿闸门触发了严格指令重试")

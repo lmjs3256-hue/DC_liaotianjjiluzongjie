@@ -46,6 +46,11 @@ check(P.sanitize_digest(headline) == headline, "正常群日报标题不被误�
 print("== 流水线排队机制 ==")
 import tg_listener as T
 
+# 测试不写生产日志：tg_listener.log / run.log 是线上排障依据，
+# 测试里的 mock 失败、假流水线异常一旦落进去，查日志时会误判成真实故障
+# （曾出现「流水线线程异常：fake_run() got an unexpected keyword argument」这种假告警）。
+T.log = lambda *_a, **_kw: None
+
 # 完全隔离：替换发送/落盘/流水线执行，避免真发消息或真起 pipeline 子进程
 sent = []
 executed = []

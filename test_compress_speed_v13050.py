@@ -10,6 +10,12 @@
 import re
 import pipeline as P
 
+# 测试中途会把 trim_to_limit 换成哨兵值、还会用假 pretrim 把 2387 字裁成 4 字，
+# 这些都不是生产行为。关掉 pipeline 的日志落盘，避免污染 run.log
+# （此前正是测试 fake pretrim 写了「压缩前机械粗裁：2387 → 4 字」，
+#   查看线上日志时极易误判成真实故障）。
+P.log = lambda *_a, **_kw: None
+
 OK = [0]
 BAD = []
 

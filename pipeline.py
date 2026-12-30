@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.89"
+__version__ = "1.30.90"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -1859,21 +1859,163 @@ _TRIM_ORDER = ("其他细节", "其他碎屑", "风险汇总", "跑题现场", "
 # 永不砍：「一句话总结」是全文结论；「必读重点」是主干
 _TRIM_KEEP = ("一句话总结", "一句话吐槽", "必读重点", "本周核心趋势")
 
+# ---------------------------------------------------------------------------
+# v1.30.90 按重要性排序再裁剪
+# 事故背景：12-30 日报 4040 字，机械裁剪删光「其他细节」→ 再删「重要人物观点」
+# → 又删掉「必读重点」到最后只剩「一句话总结」，正文闸门判定残篇，只好回退到
+# 4040 字的完整稿——字数上限等于没生效。
+# 根因不是「该不该删」，而是**删的顺序按位置**（同板块内从末尾往前砍）：
+#   ① 末尾那条未必最次要——SN44 那条最硬的基本面变化恰好排在首位才侥幸保住；
+#   ② 板块被整节删空后才轮到下一个板块，等于拿「整节存在与否」当代价去换几十个字；
+#   ③ 各板块之间没有统一的重要性尺度，没法回答「这条和那条哪个更该先走」。
+# 现在改为：先给每条要点打重要性分，全文统一排序，从分最低的开始删，
+# 并且**每个板块至少保 1 条骨架**（四个板块名必须都在，正文闸门才过），
+# 删到刚好不超限就停。这样短的是「废话」，不是「板块」。
+# ---------------------------------------------------------------------------
+
+# 板块基准分：这个板块的一句话，天生比另一个板块的一句话更重要
+_SECTION_WEIGHT = {
+    "必读重点": 60, "本周核心趋势": 60, "群内热点": 55,
+    "重要人物观点": 45, "关键人物观点": 45, "子网动态": 45,
+    "分群讨论": 35, "推文核实": 35, "风险汇总": 30, "谁在聊什么": 30,
+    "其他细节": 20, "其他碎屑": 10, "跑题现场": 10, "今日氛围": 10,
+    "一句话总结": 999, "一句话吐槽": 999,          # 结论：永不参与删减
+}
+
+# 内容加分项：(正则, 加分, 说明)。这才是「重要性」的实质——
+# 同样在「必读重点」里，带数字/带子网号/带人名原话的就是比空泛论述更该留。
+_IMPORTANCE_BONUS = (
+    (r"(?i)\bSN\s?\d{1,3}\b", 22, "带子网编号"),
+    (r"\d+(?:\.\d+)?\s*(?:%|％|倍)", 14, "带百分比"),
+    (r"(?:\$\s?\d|\d+(?:\.\d+)?\s*(?:万|亿|k|K|m|M|美元|U\b))", 12, "带金额/量级"),
+    (r"\d{4}-\d{2}-\d{2}|\d{1,2}\s*月\s*\d{1,2}\s*[日号]|Q[1-4]|本周|今日|昨日|今天|昨天", 8, "带时间锚点"),
+    (r"(?:上线|发布|推出|批准|通过|回购|销毁|解锁|解锁|宕机|下线|注销|合并|迁移|融资|裁员|攻击|漏洞|提案|投票)", 12, "带事件动词"),
+    (r"(?:原话|称|表示|认为|反对|支持|警告|点名|转述|证实|否认)", 6, "带明确表态"),
+    (r"\"|「|」|“|”", 6, "带原话引用"),
+    (r"https?://", -12, "纯链接占位（信息在链接里，正文没展开）"),
+)
+_IMPORTANCE_HEDGE = (
+    (r"(?:据说|听说|好像|大概|可能|也许|似乎|未经|待确认|不确定|猜测|传闻)", -10, "不确定表述"),
+    (r"(?:哈哈|笑死|lol|meme|梗|brrr|水一下)", -14, "纯情绪/玩笑"),
+)
+
+# 每个板块起码留 1 条：正文闸门要求四个板块名都在，删空整节等于换回超长完整稿
+_MIN_KEEP_PER_SECTION = 1
+# 「其他细节 / 其他碎屑 / 跑题现场 / 今日氛围」这类兜底板块允许被整节删掉，
+# 但只有「全部板块都已经只剩 1 条、还是超限」时才允许（见 trim_to_limit 第 4 步）。
+_FILLER_SECTIONS = ("其他细节", "其他碎屑", "跑题现场", "今日氛围", "风险汇总")
+
+
+def _item_importance(line, section):
+    """给一条要点打重要性分。分越低越该先删。"""
+    s = (line or "").strip()
+    if not s:
+        return 0
+    score = 0
+    for name, w in _SECTION_WEIGHT.items():
+        if name in (section or ""):
+            score = w
+            break
+    else:
+        score = 30                                # 不认识的板块按中等偏下
+    body = s.lstrip("-•* 　")
+    for pat, bonus, _why in _IMPORTANCE_BONUS:
+        if re.search(pat, body):
+            score += bonus
+    for pat, penalty, _why in _IMPORTANCE_HEDGE:
+        if re.search(pat, body):
+            score += penalty
+    # 太短的条目多半是「同上」「确实」这类附和，信息量本来就低
+    n = _nchars(body)
+    if n < 18:
+        score -= 12
+    elif n > 160:
+        score += 4                                # 长条目通常承载完整事件
+    return score
+
+
+def _sn_tier(line):
+    """按「能不能删」给一条要点分层：1=无编号可删，3=有编号不可删。
+
+    用户硬规则：带 SN 编号的条目是「谁对哪个子网什么观点」，宁可超字数也不能删。
+
+    曾经有过 tier 2「重复副本可删」，两次都被真实数据打回，已彻底移除：
+      · 第一版按「该编号在全文出现 >1 次」判定 → 12-29 稿里 SN12/SN86/SN95/SN117
+        全被删。它们「出现多次」是因为**别的条目顺带提到了这个编号**
+        （"…后卖出买 SN12 Horde"、"提到 SN24、SN117 均有潜力"），本身是独立信息。
+      · 第二版按「内容归一化后互相包含」判定 → 短句之间天然互相包含
+        （"📌 **SN5**：fivebytes 表示…" 与另一条重叠），仍然误删。
+    结论：机器判「两条编号条目是重复」不可靠，宁可超字数也不删，
+    真正的重复交给 finalize_daily_digest 里那道「规范化完全相同才删」的精确去重。
+    """
+    return 1 if not _SN_IN_TEXT.search(line or "") else 3
+
+
+def _is_bullet(line):
+    """是不是一条要点行。
+
+    两个坑（v1.30.90 都踩过）：
+      ① 板块标题 `**🔥 必读重点**` 也以 `*` 开头，必须用 `_section_title` 排除，
+         否则标题会被当可删条目，删到一半把「必读重点/人物观点」标题一起删了；
+      ② `---` / `***` / `===` 分隔线也以 `-` 或 `*` 开头，但它不是要点——
+         删了会把「--- 之后是状态行」的结构切断，状态行（模型/令牌）就并进正文了。
+    """
+    s = (line or "").strip()
+    if not s.startswith(("-", "•", "*")):
+        return False
+    if re.fullmatch(r"[-*=_—–\s]+", s):          # 纯分隔线/纯符号
+        return False
+    return _section_title(s) is None
+
+
+def _pick_trim_candidates(blocks, tier):
+    """挑出当前可删的要点，按「重要性从低到高」排序（分一样的，靠后的先删）。
+
+    返回 [(score, block, line, idx)]；只有带标题的 block 才入选，标题行与
+    `---` 之后的状态行永不入选。
+    """
+    out = []
+    for b in blocks:
+        if not b["title"]:
+            continue
+        for i, ln in enumerate(b["lines"]):
+            if not _is_bullet(ln):
+                continue
+            if _sn_tier(ln) != tier:
+                continue
+            out.append((_item_importance(ln, b["title"]), b, ln, i))
+    out.sort(key=lambda x: (x[0], -x[3]))
+    return out
+
+
+def _count_bullets(block):
+    return sum(1 for ln in block["lines"] if _is_bullet(ln))
+
 
 def trim_to_limit(digest, hi, log_fn=None):
-    """代码层硬兜底：模型不肯删时，按「次要板块 → 条数 → 句子」机械裁剪到上限以内。
+    """代码层硬兜底：模型不肯删时，**按重要性排序**逐条裁剪到上限以内。
 
     存在原因：实测 compress_digest 让模型删两轮，它能把 1745 压到 1396 就停手
-    （第二轮直接原样返回），但上限是 digest_limit()（默认 1600）。用户要的是「不超上限」，不是「尽量压」，
-    所以最后必须有一条不依赖模型的路径兜住。
+    （第二轮直接原样返回），但上限是 digest_limit()（默认 1600）。用户要的是
+    「不超上限」，不是「尽量压」，所以最后必须有一条不依赖模型的路径兜住。
 
-    裁剪顺序（尽量保住信息骨架）：
-      1) 整节省略最次要的板块（📎 其他细节 / ⚠️ 风险汇总 …），从列表最次要的第一个开始；
-         某节删完仍超限，接着删下一节；
-      2) 还没到限，就从「必读重点」和「人物观点」里从末尾往前整条删要点
-         （末尾的通常最琐碎），但至少各留 1 条；
-      3) 再不行就截断超长单条（按句末标点切，保留前几句）。
-    所有小节标题、SN 编号、`---` 之后的状态行一律不动。
+    v1.30.90 改成「按重要性排序再裁剪」（用户明确要求）。旧实现按**位置**删
+    （板块顺序 + 同板块内从末尾往前砍），有两个硬伤：
+      ① 末尾那条未必最次要——12-30 日报里 SN44 那条最硬的基本面变化恰好排在首位
+         才侥幸保住，顺序一变就会被当垃圾删掉；
+      ② 一个板块被整节删空后才轮到下一个板块，等于拿「整节是否存在」当代价去换
+         几十个字；最后只剩「一句话总结」，正文闸门判残篇，回退 4040 字完整稿，
+         字数上限等于没生效。
+
+    现在的裁剪顺序：
+      1) 给每条要点打分（`_item_importance`：板块基准分 + 带子网号/百分比/金额/
+         时间锚点/事件动词/明确表态/原话引用 加分，不确定表述与纯玩笑减分）；
+      2) 全文统一排序，从分最低的删起，**每个板块至少保 1 条骨架**——
+         短的是废话，不是板块；
+      3) 仍超限，按同样的分数顺序把长条截到只剩第一句（编号条目留到最后一档）；
+      4) 最后才允许删掉兜底板块（其他细节/风险汇总…）整节，且删完必须仍有 ≥3 个板块，
+         保证正文闸门不会判残篇。
+    小节标题、`---` 之后的状态行一律不动；独苗 SN 编号条目不删（宁可超限）。
     """
     log_fn = log_fn or (lambda m: None)
     hi = int(hi)
@@ -1881,7 +2023,7 @@ def trim_to_limit(digest, hi, log_fn=None):
         return digest
 
     lines = digest.split("\n")
-    # 拆成 [("head", [...]) / ("sec", 标题, [...])] 结构，便于整节操作
+    # 拆成 [{title, lines}] 结构，便于整节操作
     blocks, cur_sec = [], None
     for ln in lines:
         t = _section_title(ln)
@@ -1894,119 +2036,291 @@ def trim_to_limit(digest, hi, log_fn=None):
             cur_sec["lines"].append(ln)
 
     def rebuild():
-        out = []
-        for b in blocks:
-            out.extend(b["lines"])
-        return "\n".join(out)
+        return "\n".join(ln for b in blocks for ln in b["lines"])
 
-    def sec_of(name):
-        for b in blocks:
-            if b["title"] and name in b["title"]:
-                return b
-        return None
+    def titled_blocks():
+        return [b for b in blocks if b["title"]]
 
-    # ---- 1) 渐进裁剪：先删条目，删光才删整节；且只删到刚好不超限 ----
-    for name in _TRIM_ORDER:
-        if _nchars(rebuild()) <= hi:
-            break
-        b = sec_of(name)
-        if not b or any(k in b["title"] for k in _TRIM_KEEP):
-            continue
-        # 先逐条删（末尾的通常最琐碎），至少留 1 条。
-        # v1.30.20：带 SN 编号的条目是「谁对哪个子网什么观点」，用户硬规则要求一条不删——
-        # 优先删不带编号的条目；万不得已只剩带编号条目时宁可超限也不删（后面有覆盖兜底）。
-        while _nchars(rebuild()) > hi:
-            idx = [i for i, ln in enumerate(b["lines"])
-                   if ln.strip().startswith(("-", "•", "*"))]
-            plain = [i for i in idx if not _SN_IN_TEXT.search(b["lines"][i])]
-            if plain:
-                b["lines"].pop(plain[-1])
-            elif len(idx) > 1:
-                # 全是带编号条目：只删**编号重复出现**的（同一子网有多条时保留一条）
-                seen, dup = set(), []
-                for i in idx:
-                    nums = tuple(sorted({m.group(1) for m in _SN_IN_TEXT.finditer(b["lines"][i])}))
-                    if nums and nums in seen:
-                        dup.append(i)
-                    elif nums:
-                        seen.add(nums)
-                if dup:
-                    b["lines"].pop(dup[-1])
-                else:
+    def gate_ok():
+        """删完能否过正文闸门：至少 3 个板块（`_looks_like_daily_body` 要求 ≥2 个板块名，
+        再加保险）。整节删除前必须先过这道判断，否则删完只能回退超长完整稿。"""
+        return len(titled_blocks()) >= 3
+
+    try:
+        # ---- 1) 按重要性逐条删 ----
+        # 关键：先把「兜底板块（其他细节/碎屑/跑题/风险汇总）」的要点全部列入候选，
+        # 它们**不享受「每节保 1 条」豁免**——因为整节删掉也不会让板块数掉到闸门线下
+        # （兜底板块允许整节消失），所以让它们的低分条目先走，不必为了留个空壳
+        # 而去删主干板块 50 多分的干货。
+        # v1.30.90 第一版就在这踩过坑：8 分的废条被「每节保 1 条」护住，
+        # 转而把「人物观点」53 分那条删了。
+        for tier in (1, 2):
+            while _nchars(rebuild()) > hi:
+                cand = []
+                for b in blocks:
+                    if not b["title"]:
+                        continue
+                    filler = any(k in b["title"] for k in _FILLER_SECTIONS)
+                    n_bullets = _count_bullets(b)
+                    for i, ln in enumerate(b["lines"]):
+                        if not _is_bullet(ln):
+                            continue
+                        if _sn_tier(ln) != tier:
+                            continue
+                        # 兜底板块：删到 0 条也行；其它板块至少留 1 条骨架
+                        if not filler and n_bullets <= _MIN_KEEP_PER_SECTION:
+                            continue
+                        cand.append((_item_importance(ln, b["title"]), b, ln, i, filler))
+                if not cand:
                     break
-            else:
-                break
-            log_fn("机械裁剪：删「%s」一条 → %d 字" % (b["title"], _nchars(rebuild())))
-        # 只剩 1 条还超限，才整节省略。但 v1.30.20：带 SN 编号的独苗条目
-        # 是「谁对哪个子网什么观点」，用户硬规则要求保留——这种情况下只删无编号条目，
-        # 宁可超限也不整节删（后面有覆盖兜底，且保信息优先于卡字数）。
+                cand.sort(key=lambda x: (x[0], -x[3]))
+                score, b, ln, _i, filler = cand[0]
+                dn = _nchars(ln)
+                b["lines"].remove(ln)
+                # 兜底板块被删空：整个板块连同标题一起去掉（不占字数、不留空壳）
+                if filler and _count_bullets(b) == 0:
+                    if gate_ok():
+                        blocks.remove(b)
+                        log_fn("机械裁剪：删空兜底板块「%s」，整节移除 → %d 字"
+                               % (b["title"], _nchars(rebuild())))
+                        continue
+                log_fn("机械裁剪：删「%s」%d 分那条（%d 字）→ %d 字"
+                       % (b["title"], score, dn, _nchars(rebuild())))
+
+        # ---- 2) 先摘掉只剩空壳的兜底板块（标题占字数、却不承载任何信息，代价最小）----
+        # 与第 1 步里「删空即整节移除」同一原则，这里补一遍：低分条目删完可能刚好
+        # 剩个空标题在占地方，先清掉再谈收缩正文。
         if _nchars(rebuild()) > hi:
-            sn_lines = [ln for ln in b["lines"]
-                        if ln.strip().startswith(("-", "•", "*")) and _SN_IN_TEXT.search(ln)]
-            if sn_lines:
-                keep = [b["lines"][0]] + sn_lines      # 标题 + 带编号条目
-                b["lines"] = keep
-                log_fn("机械裁剪：「%s」保留带 SN 编号的 %d 条（宁可超限不删）"
-                       % (b["title"], len(sn_lines)))
-            else:
-                blocks.remove(b)
-                log_fn("机械裁剪：整节省略「%s」→ %d 字" % (b["title"], _nchars(rebuild())))
-
-    # ---- 2) 仍超限，再动主干板块（必读重点），同样逐条删、至少留 1 条 ----
-    for name in ("必读重点", "本周核心趋势"):
-        if _nchars(rebuild()) <= hi:
-            break
-        b = sec_of(name)
-        if not b:
-            continue
-        while _nchars(rebuild()) > hi:
-            idx = [i for i, ln in enumerate(b["lines"])
-                   if ln.strip().startswith(("-", "•", "*"))]
-            if len(idx) <= 1:
-                break
-            # 同样保护带 SN 编号的条目，优先删无编号的
-            plain = [i for i in idx if not _SN_IN_TEXT.search(b["lines"][i])]
-            if plain:
-                b["lines"].pop(plain[-1])
-            else:
-                b["lines"].pop(idx[-1])
-            log_fn("机械裁剪：删「%s」一条 → %d 字" % (b["title"], _nchars(rebuild())))
-
-    # ---- 3) 最后一招：截断超长单条（按句切，保住前几句） ----
-    # v1.30.21：`_TRIM_KEEP` 节（必读重点/一句话总结）也要能截长句，否则压缩模型跑偏
-    # （1374→2270 字）回退原稿后，这些节的长条一行都动不了，导致突破字数上限。
-    # 但带 SN 编号的条目优先保——只有其它无编号长条都截完仍超限，才动编号条目，
-    # 且每个编号条目至少留第一句（编号与主语通常在第一句）。
-    if _nchars(rebuild()) > hi:
-        for allow_sn in (False, True):
-            if _nchars(rebuild()) <= hi:
-                break
-            for b in blocks:
+            for b in list(titled_blocks()):
                 if _nchars(rebuild()) <= hi:
                     break
-                if not b["title"]:
+                if not any(k in b["title"] for k in _FILLER_SECTIONS):
                     continue
-                if not allow_sn and any(k in b["title"] for k in _TRIM_KEEP):
+                if _count_bullets(b) > 0 or len(titled_blocks()) - 1 < 3:
                     continue
-                for i in range(len(b["lines"]) - 1, -1, -1):
-                    if _nchars(rebuild()) <= hi:
-                        break
-                    ln = b["lines"][i]
-                    if _nchars(ln) < 100:
+                blocks.remove(b)
+                log_fn("机械裁剪：清掉空壳兜底板块「%s」→ %d 字"
+                       % (b["title"], _nchars(rebuild())))
+
+        # ---- 3) 仍超限：按重要性从低到高，把长条逐句收缩 ----
+        # 与第 1 步同样的尺度：谁分低先动谁。分三档推进是为了让「先砍废话、
+        # 再砍干货」，而不是一次性把主干也截成一句。
+        #   档 A：非主干节 · 无编号   → 档 B：主干节 · 无编号  → 档 C：带编号条目
+        # 带编号条目放最后：编号与主语通常在第一句，截句虽不切断归属，但先保别人。
+        # 门槛从 100 字降到 40 字：旧门槛让「每节只剩 1 条、每条 60 字」的稿子
+        # 一步也压不动（12-30 实测卡在 323 字下不去）。
+        for pass_name, allow_keep, allow_sn in (
+                ("次要节", False, False), ("主干节", True, False), ("编号条目", True, True)):
+            if _nchars(rebuild()) <= hi:
+                break
+            while _nchars(rebuild()) > hi:
+                cand = []
+                for b in blocks:
+                    if not b["title"]:
                         continue
-                    if not allow_sn and _SN_IN_TEXT.search(ln):
+                    keep_sec = any(k in b["title"] for k in _TRIM_KEEP)
+                    if keep_sec and not allow_keep:
                         continue
-                    parts = [p for p in re.split(r"(?<=[。！？；])", ln) if p.strip()]
-                    if len(parts) <= 1:
-                        continue
-                    # 保住第一句；编号条目最多退到 1 句，无编号条目可继续砍到 1 句
+                    for i, ln in enumerate(b["lines"]):
+                        if not _is_bullet(ln):
+                            continue
+                        if _nchars(ln) < 40:
+                            continue
+                        if _SN_IN_TEXT.search(ln) and not allow_sn:
+                            continue
+                        parts = [p for p in re.split(r"(?<=[。！？；])", ln) if p.strip()]
+                        if len(parts) <= 1:
+                            continue
+                        cand.append((_item_importance(ln, b["title"]), b, i, ln, parts))
+                if not cand:
+                    break
+                cand.sort(key=lambda x: (x[0], -x[2]))
+                # 逐条尝试：会丢编号的候选直接跳过、试下一条。
+                # 用「候选索引指针」而不是 `continue`——直接在 while 里 continue
+                # 会让候选集合原样不变，同一批条目被反复命中，变成死循环。
+                _done = False
+                for score, b, i, ln, parts in cand:
+                    # 一句一句地退，退到「不超限」就停；至少留第一句。
+                    # 有编号的条目必须保证「收缩后编号还在」——编号可能只出现在后面的
+                    # 句子/短语里（"…，更像 OpenRouter 的是 SN28 SayGM。"），截掉就丢了
+                    # 归属，这类收缩放弃、换下一条。
+                    _sn_before = set(_SN_IN_TEXT.findall(ln))
                     while len(parts) > 1 and _nchars(rebuild()) > hi:
                         parts.pop()
-                    b["lines"][i] = "".join(parts).rstrip()
-                    log_fn("机械裁剪：截断长条（含编号=%s）→ %d 字"
-                           % (bool(_SN_IN_TEXT.search(ln)), _nchars(rebuild())))
+                    _cand_line = "".join(parts).rstrip()
+                    if _sn_before and not _sn_before <= set(_SN_IN_TEXT.findall(_cand_line)):
+                        continue
+                    b["lines"][i] = _cand_line
+                    log_fn("机械裁剪：%s收缩（%d 分，%d→%d 字）→ %d 字"
+                           % (pass_name, score, _nchars(ln), _nchars(_cand_line),
+                              _nchars(rebuild())))
+                    _done = True
+                    break
+                if not _done:
+                    break                       # 所有候选都没法动 → 交给下一档
 
-    return rebuild()
+        # ---- 4) 句号切不动时，退到「逗号/分号」级收缩 ----
+        # 日报条目大多是一整句（"**SN44**：团队称Q1上线，已签3家客户，单季收入40万美元，是当日最硬变化。"），
+        # 只按句号切根本切不动（parts 只有 1 个），12-30 实测就卡在这一步。
+        # 这一档保留前半（主语 + 首个关键事实），从句尾往前删短语；
+        # 只在句号级已尽力后启用，且同样按重要性从低到高排。
+        if _nchars(rebuild()) > hi:
+            while _nchars(rebuild()) > hi:
+                cand = []
+                for b in blocks:
+                    if not b["title"]:
+                        continue
+                    # 「一句话总结 / 一句话吐槽」是全文结论，整节不参与收缩：
+                    # 它的价值全在那一句里，砍一半等于把结论说残。
+                    if any(k in b["title"] for k in _TRIM_KEEP) and "必读重点" not in b["title"] \
+                            and "本周核心趋势" not in b["title"]:
+                        continue
+                    for i, ln in enumerate(b["lines"]):
+                        if not _is_bullet(ln):
+                            continue
+                        if _nchars(ln) < 30:
+                            continue
+                        parts = [p for p in re.split(r"(?<=[，,；;：:])", ln) if p.strip()]
+                        if len(parts) <= 2:            # 至少要 3 段，才值得删逗号短语
+                            continue
+                        cand.append((_item_importance(ln, b["title"]), b, i, ln, parts))
+                if not cand:
+                    break
+                cand.sort(key=lambda x: (x[0], -x[2]))
+                _done = False
+                for score, b, i, ln, parts in cand:
+                    # 只从「尾部段」往前删，但**永远保前 2 段**：
+                    # 第 1 段是子网编号/人名主语（"**Cats**：强烈反对 Const 对 SN116 的处理方式"），
+                    # 第 2 段通常紧接核心事实。反过来「保头保尾」会留下残句——
+                    # 实测 hi=170 时出现「Cats：这个立场不能写反。」这种只剩尾巴的句子，
+                    # 主语和事实全丢了，信息量为零。
+                    _parts = list(parts)
+                    while len(_parts) > 2 and _nchars(rebuild()) > hi:
+                        _parts.pop()
+                    newln = "".join(_parts).rstrip("，,；;：:")
+                    # 结尾补句号：被收缩的句子不能以「；」「，」悬着，读起来像断线。
+                    # （只补句号，不改字；原来的语气符号优先保留）
+                    if not newln.rstrip().endswith(("。", "！", "？", "”", "…")):
+                        newln = newln.rstrip() + "。"
+                    # 同第 3 步：收缩后编号不能少（编号常在中间或尾部短语里）
+                    _sn_before = set(_SN_IN_TEXT.findall(ln))
+                    if _sn_before and not _sn_before <= set(_SN_IN_TEXT.findall(newln)):
+                        continue                    # 会丢编号 → 换下一条处理
+                    b["lines"][i] = newln
+                    log_fn("机械裁剪：逗号级收缩（%d 分，%d→%d 字）→ %d 字"
+                           % (score, _nchars(ln), _nchars(newln), _nchars(rebuild())))
+                    _done = True
+                    break
+                if not _done:
+                    break
+
+        # ---- 5) 最后一招：删兜底板块整节，但必须仍过闸门（≥3 个板块）----
+        # 与第 1 步同样的例外：整节删除也不许带走「独苗 SN 条目」，
+        # 否则第 1 步辛苦保护的编号条目会从后门被删掉（用户硬规则：一条不删）。
+        if _nchars(rebuild()) > hi:
+            for b in sorted(titled_blocks(), key=lambda x: _item_importance("- x", x["title"])):
+                if _nchars(rebuild()) <= hi:
+                    break
+                if not any(k in b["title"] for k in _FILLER_SECTIONS):
+                    continue
+                if len(titled_blocks()) - 1 < 3:      # 删了会掉到闸门线下 → 不删
+                    continue
+                if any(_sn_tier(ln) == 3 for ln in b["lines"] if _is_bullet(ln)):
+                    # 节里还有独苗 SN 条目：只摘无编号条目，编号条目连同节标题留在原地
+                    for ln in list(b["lines"]):
+                        if _is_bullet(ln) and _sn_tier(ln) != 3:
+                            b["lines"].remove(ln)
+                    if _nchars(rebuild()) <= hi:
+                        break
+                    continue
+                blocks.remove(b)
+                log_fn("机械裁剪：整节省略兜底板块「%s」→ %d 字"
+                       % (b["title"], _nchars(rebuild())))
+
+        # ---- 6) 兜到底还超限：放开「每节保 1 条」，按重要性删到各节只剩 1 条 ----
+        # 前面的步骤都留着「每节至少 1 条」的骨架，是为了不让板块整节消失；
+        # 但如果骨架本身就把字数撑破了，只能连骨架一起按重要性做减法。
+        # 这里仍保留 ≥1 条（删到 0 条会让板块标题空掉、闸门判残篇），
+        # 且「一句话总结」永不参与——那是全文结论。
+        #
+        # **只处理 tier 1、2**：tier 3 是「独苗 SN 编号条目」，用户硬规则一条不删，
+        # 宁可超字数也不能把它删掉。v1.30.90 初版这里写了 (1, 2, 3)，结果 12-29 真实稿
+        # 的 SN12/SN86/SN95/SN117 全从这个后门被删了——这是本次改动里最严重的一个疏漏。
+        for tier in (1, 2):
+            while _nchars(rebuild()) > hi:
+                cand = []
+                for b in blocks:
+                    if not b["title"] or any(k in b["title"] for k in ("一句话总结", "一句话吐槽")):
+                        continue
+                    if _count_bullets(b) <= 1:
+                        continue
+                    for i, ln in enumerate(b["lines"]):
+                        if not _is_bullet(ln) or _sn_tier(ln) != tier:
+                            continue
+                        cand.append((_item_importance(ln, b["title"]), b, ln, i))
+                if not cand:
+                    break
+                cand.sort(key=lambda x: (x[0], -x[3]))
+                score, b, ln, _i = cand[0]
+                b["lines"].remove(ln)
+                log_fn("机械裁剪：兜底删「%s」%d 分那条 → %d 字"
+                       % (b["title"], score, _nchars(rebuild())))
+    finally:
+        pass
+
+    # ---- 7) 收尾：同板块内按重要性重排（重要的排前面）----
+    # 删完/收缩完，条目在原位置留下空洞，读起来会「重要的一条夹在小事中间」。
+    # 做法：把节内所有要点行集中排序后，连同原有的非要点行一起重新组装——
+    # 要点行连续排在标题之后，其它行（空行等）排在末尾。
+    # 不能「按原槽位回填」：槽位里夹着空行，回填后会出现「三条要点 / 空行 / 三条要点」
+    # 这种断裂感（12-30 真实稿就是这样裂成两段的）。
+    # 「一句话总结」只有一行且必须留最后，不参与重排。
+    for b in blocks:
+        if not b["title"] or any(k in b["title"] for k in ("一句话总结", "一句话吐槽")):
+            continue
+        bullets = [ln for ln in b["lines"] if _is_bullet(ln)]
+        if len(bullets) < 2:
+            continue
+        others = [ln for ln in b["lines"][1:] if not _is_bullet(ln)]
+        b["lines"] = [b["lines"][0]] + sorted(
+            bullets, key=lambda ln: -_item_importance(ln, b["title"])) + others
+
+    # ---- 8) 收尾：清掉板块内部的连续空行，但保证「标题前有空行」 ----
+    # 条目被删掉后会在节内留下连续空行（12-30 实测「其他细节」中间裂开一段空白），
+    # 看起来像两个板块被切开。B 站/飞书里 `**标题**` 前面没有空行会粘在上一段末尾，
+    # 所以每个板块标题前统一保留**一个**空行做视觉分隔。
+    for b in blocks:
+        if not b["title"]:
+            continue
+        kept, prev_blank = [b["lines"][0]], False    # 第 0 行是标题
+        for ln in b["lines"][1:]:
+            blank = not ln.strip()
+            if blank and prev_blank:
+                continue
+            prev_blank = blank
+            kept.append(ln)
+        while len(kept) > 1 and not kept[-1].strip():
+            kept.pop()
+        b["lines"] = kept
+
+    # 板块之间补一个空行（首个板块的前导空行由调用方/清洗处理，这里只管板块 사이）
+    out_lines = []
+    for bi, b in enumerate(blocks):
+        if b["title"] and out_lines and out_lines[-1].strip():
+            out_lines.append("")
+        out_lines.extend(b["lines"])
+
+    # ---- 9) 收尾：条目不能以「；」「，」悬着 ----
+    # 整条删除/截断都可能留下半句结尾（"…且无锁仓；"），读起来像断线。
+    # 只补句号、不改字；已有语气符号的不动。
+    for i, ln in enumerate(out_lines):
+        if not _is_bullet(ln):
+            continue
+        s = ln.rstrip()
+        if s.endswith(("；", ";", "，", ",")):
+            out_lines[i] = s[:-1].rstrip() + "。"
+
+    return "\n".join(out_lines)
 
 
 def pretrim_research(digest, hi, log_fn=None):
@@ -2101,21 +2415,51 @@ def pretrim_research(digest, hi, log_fn=None):
 
 
 def _section_title(line):
-    """若该行是「**xxx**」形式的板块标题，返回标题文字，否则 None。"""
+    """若该行是板块标题，返回标题文字，否则 None。
+
+    两种写法都认（v1.30.90）：
+      · `**🔥 必读重点**`  —— 提示词要求的加粗写法；
+      · `🔥 必读重点`      —— 模型经常漏掉星号。
+    只认前一种时，整份稿会被判成「没有任何板块」，于是 trim_to_limit 里
+    「只处理带标题的 block」把全部条目跳过，裁剪一步也动不了。
+    12-30 真实回归就踩到了：模型输出的四个标题全无 `**`，3063 字的稿子
+    「收尾裁剪」跑完仍是 3063 字，日志写「3063 → 3063 字」，等于空转。
+    """
     s = (line or "").strip()
-    if not s.startswith("**"):
+    if s.startswith("**"):
+        m = re.match(r"^\*\*([^*\n]{1,40})\*\*", s)
+        cand = m.group(1) if m else None
+    else:
+        # 不加粗写法：整行就是标题（允许带 emoji 前缀与说明括号）。
+        # 必须很短：实测最长是「📢 当日社区动态（按人提炼）」13 字，
+        # 留到 20 字；再长就一定是正文句子，不能当标题。
+        if len(s) > 20 or s.startswith(("-", "•", "*", "#", "|", ">")):
+            return None
+        cand = s
+    if not cand:
         return None
-    m = re.match(r"^\*\*([^*\n]{1,40})\*\*", s)
-    if not m:
+    # 标题里不该出现句末标点或逗号——那是正文句子（"🔥 必读重点：今天的重点是……"）。
+    # 括号、冒号、顿号是允许的（「（按人提炼）」「A/B」）。
+    if re.search(r"[。！？；，,;…]", cand):
         return None
-    title = m.group(1)
     for w in _SECTION_WORDS:
-        if w in title:
-            return title
+        if w in cand:
+            return cand
     return None
 
 
-_SN_IN_TEXT = re.compile(r"(?i)\bSN\s?(\d{1,3})\b")
+# 匹配正文里的子网编号（SN12 / SN 12 / sn12）。
+#
+# 为什么不能用 `\bSN\s?(\d{1,3})\b`（v1.30.90 修）：
+# Python 的 `\b` 基于 `\w`，而 `\w` 包含中文，所以「iuac称是SN28 SayGM」这种
+# 「中文紧跟 SN」的写法**匹配不到**——中文和 S 都被当成 word 字符，边界不存在。
+# 实测中文群里这种写法极常见，导致带编号的条目被当成「无编号废话」删掉，
+# 违反「带 SN 编号的条目一条不删」的硬规则（12-29 真实稿就丢了 SN28、SN86）。
+#
+# 改用「左侧不是 ASCII 字母数字」+「右侧不是数字」：
+#   · 左侧排除 [A-Za-z0-9] → 「xSN28」「SN28」都算，中文/标点/空白后面都算；
+#   · 右侧只排除数字 → 避免 SN12 吃掉 SN123 的前三位（SN 编号最大 3 位，故不会歧义）。
+_SN_IN_TEXT = re.compile(r"(?i)(?<![A-Za-z0-9])SN\s?(\d{1,3})(?!\d)")
 
 
 def audit_attribution(digest, items, window=2):
@@ -3837,6 +4181,27 @@ def generate_digest(cfg_i, text_block, system_prompt, items, tag=""):
     mentions = subnet_mentions(items)
     digest, _ = _ensure_subnets_covered(cfg_i, text_block, digest, mentions, tag=tag, items=items)
     digest, _ = scrub_unsupported_links(digest, items)
+    # v1.30.90：压缩发生在「子网覆盖补写」之前，所以补写进来的条目会绕过字数上限。
+    # 12-29 实测：压缩+机械裁剪已收到 1597 字（上限 1696），补写 9 条子网后又涨回 2377 字，
+    # 而压缩闸门早已过去，没有任何一步再兜住。这里补最后一道确定性裁剪——
+    # 仍按重要性排序，且**带 SN 编号的独苗条目依旧不删**（用户硬规则优先于字数）：
+    # 补写进来的都是编号条目，被删掉的一定是低价值的无编号条目。
+    #
+    # 位置说明：必须放在 finalize_daily_digest **之前**。finalize 负责补回缺失板块标题、
+    # 去重、删空板块，是「结构收尾」；裁剪放在它后面会把刚补好的结构再动一遍，
+    # 而且会让只测初稿闸门的测试（mock 掉 finalize）意外被裁剪改写。
+    _lim_final = digest_limit(cfg_i)
+    _n_final = len(re.sub(r"\s", "", digest or ""))
+    if _n_final > _lim_final:
+        _before = _n_final
+        _trimmed = trim_to_limit(digest, _lim_final, log_fn=log)
+        if _looks_like_daily_body(_trimmed):
+            digest = _trimmed
+            log("%s子网补写后收尾裁剪：%d → %d 字（按重要性排序，SN 编号条目不删）"
+                % (tag, _before, len(re.sub(r"\s", "", digest))))
+        else:
+            log("%s子网补写后收尾裁剪会破坏正文结构（%d 字），保留完整稿"
+                % (tag, len(re.sub(r"\s", "", _trimmed or ""))))
     digest = finalize_daily_digest(digest, log=globals().get("log", print))
     n = len(re.sub(r"\s", "", digest or ""))
     _lim = digest_limit(cfg_i)

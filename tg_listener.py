@@ -61,6 +61,15 @@ import tg_group_fetch as TGF
 # pipeline 等控制台子进程时抑制黑色命令窗口闪现，不影响 PIPE 捕获输出。
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
+# v1.30.91：测试进程不写生产日志（与 pipeline.LOG_PATH 同一套判定）。
+# tg_listener.log 是线上排障依据，测试里 mock 出来的「反馈指向日报本身」、
+# 「流水线线程异常」一旦落进去，查故障时会被当成真实告警。判定逻辑复用
+# pipeline 的实现，避免两处各写一份、以后改一处漏一处。
+_LOG_FILE = "tg_listener.log"
+if getattr(P, "_running_under_test", lambda: False)():
+    _LOG_FILE = "test_tg_listener.log"
+
+
 def log(msg):
     """只写文件，不 print。
 
@@ -70,7 +79,7 @@ def log(msg):
     try:
         ts = time.strftime("%Y-%m-%d %H:%M:%S")
         line = "[%s] %s\n" % (ts, msg)
-        with open(os.path.join(HERE, "tg_listener.log"), "a", encoding="utf-8") as f:
+        with open(os.path.join(HERE, _LOG_FILE), "a", encoding="utf-8") as f:
             f.write(line)
     except Exception:
         pass

@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.90"
+__version__ = "1.30.91"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -75,6 +75,36 @@ NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(HERE, "config.json")
 LOG_PATH = os.path.join(HERE, "run.log")
+
+
+def _running_under_test():
+    """当前进程是不是在跑测试（v1.30.91）。
+
+    为什么需要它：run.log / tg_listener.log 是线上排障的唯一依据。测试里大量
+    mock 了网络/LLM 失败，那些「第 1/3 次尝试失败」「流水线线程异常」会原样
+    落进生产日志，查故障时会被当成真实告警（这个坑已经反复踩了至少 5 次，
+    每次都在各个测试里单独加 `P.log = lambda *a, **kw: None` 补一遍，
+    下一个新测试又会漏——所以改成在 log() 这一层统一拦住）。
+
+    判定只看两个信号，都不可伪造地指向「这是 pytest/unittest 跑起来的进程」：
+      ① sys.modules 里有 unittest / pytest —— 测试框架已被导入；
+      ② 主脚本名以 test_ 开头 —— 直接 `python test_xxx.py` 跑。
+    生产入口是 pipeline.py / tg_listener.py / tg_guard.py，两条都不会命中。
+    """
+    if os.environ.get("WB_KEEP_TEST_LOG") == "1":      # 需要看真实日志时手动开
+        return False
+    if "unittest" in sys.modules or "pytest" in sys.modules:
+        return True
+    try:
+        main = os.path.basename(sys.argv[0] or "")
+    except Exception:
+        return False
+    return main.startswith("test_") or main.startswith("conftest")
+
+
+# 测试进程把日志改写到独立文件：不污染生产日志，但测试本身仍能看到输出
+if _running_under_test():
+    LOG_PATH = os.path.join(HERE, "test_run.log")
 
 # 全局配置（main 启动时填充），供网络函数读取代理设置
 _CFG = None
@@ -1992,6 +2022,53 @@ def _count_bullets(block):
     return sum(1 for ln in block["lines"] if _is_bullet(ln))
 
 
+# ---------------------------------------------------------------------------
+# v1.30.91 残句拦截
+# 事故背景：12-29 成品里出现两条读不通的条目——
+#   `- 📌 **SN50**：kakashitao 问「为什么不买 Synth？`   ← 引号没闭合
+#   `- 📌 **SN88**：coinb_deficiency 表示。`              ← 只剩「谁+动词」，宾语全砍没了
+# 都不是模型写残的，是 trim_to_limit 收缩时砍在了引号/宾语中间：
+#   日志「编号条目收缩（54 分，108→34 字）」与「逗号级收缩（48 分，40→23 字）」一一对应。
+# 处理原则：**宁可不收缩，也不产出残句**。收缩候选一旦判为残句就直接跳过、换下一条，
+# 让别的条目去承担那几十个字的削减（宁超字数，不写半句话）。
+# ---------------------------------------------------------------------------
+
+# 句末只剩这些动词 = 宾语被砍光了（"coinb_deficiency 表示。" "…称。"）
+_DANGLING_VERB = re.compile(
+    r"(?:表示|称|认为|说明|指出|强调|补充|透露|回应|询问|追问|问|说|讲|"
+    r"反驳|质疑|警告|提醒|解释|承认|否认|提到|写道|发文|转述|回复|吐槽)"
+    r"\s*[。！？]?\s*$")
+# 成对符号：左右数量不等 = 砍在了中间
+_QUOTE_PAIRS = (("「", "」"), ("『", "』"), ("“", "”"),
+                ("（", "）"), ("(", ")"), ("《", "》"), ("【", "】"))
+
+
+def _is_broken_item(line):
+    """这条要点是不是「被砍断的残句」。true = 不该进成品。
+
+    判据只有两条，都来自实盘事故：
+      ① 引号/括号没闭合：`问「为什么不买 Synth？`；
+      ② 句末只剩动词、没有宾语：`coinb_deficiency 表示。`。
+    刻意不做的判断：不查主语是否完整、不查句子长短——那些只能靠模型，
+    机器一猜就误伤（v1.30.90 的「重复副本判定」就是这么被真实数据打回两次的）。
+    """
+    s = (line or "").strip()
+    body = s.lstrip("-•* 　").strip()
+    if not body:
+        return True
+    for lq, rq in _QUOTE_PAIRS:
+        if body.count(lq) != body.count(rq):
+            return True
+    # 去掉开头的「📌 **SN50**：」与句末标点，再看尾部是不是光秃秃一个动词
+    core = re.sub(r"^[^：:]{0,24}[：:]\s*", "", body)
+    core = re.sub(r"[。！？…\s]+$", "", core)
+    if not core:
+        return True
+    if _DANGLING_VERB.search(core):
+        return True
+    return False
+
+
 def trim_to_limit(digest, hi, log_fn=None):
     """代码层硬兜底：模型不肯删时，**按重要性排序**逐条裁剪到上限以内。
 
@@ -2150,6 +2227,10 @@ def trim_to_limit(digest, hi, log_fn=None):
                     _cand_line = "".join(parts).rstrip()
                     if _sn_before and not _sn_before <= set(_SN_IN_TEXT.findall(_cand_line)):
                         continue
+                    # v1.30.91：收缩结果成了残句（引号没闭合 / 只剩「谁+动词」）就跳过，
+                    # 让别的条目承担这几十个字。实测「问「为什么不买 Synth？」被截到这里。
+                    if _is_broken_item(_cand_line):
+                        continue
                     b["lines"][i] = _cand_line
                     log_fn("机械裁剪：%s收缩（%d 分，%d→%d 字）→ %d 字"
                            % (pass_name, score, _nchars(ln), _nchars(_cand_line),
@@ -2206,6 +2287,10 @@ def trim_to_limit(digest, hi, log_fn=None):
                     _sn_before = set(_SN_IN_TEXT.findall(ln))
                     if _sn_before and not _sn_before <= set(_SN_IN_TEXT.findall(newln)):
                         continue                    # 会丢编号 → 换下一条处理
+                    # v1.30.91：残句（引号未闭合 / 只剩动词无宾语）同样跳过。
+                    # 实测「**SN88**：coinb_deficiency 表示。」就是这一步砍成 23 字的结果。
+                    if _is_broken_item(newln):
+                        continue
                     b["lines"][i] = newln
                     log_fn("机械裁剪：逗号级收缩（%d 分，%d→%d 字）→ %d 字"
                            % (score, _nchars(ln), _nchars(newln), _nchars(rebuild())))
@@ -2993,6 +3078,35 @@ def finalize_daily_digest(text, log=None):
         out.append(ln)
     if dropped:
         log("成稿收尾：删除同小节内 %d 条完全重复要点" % dropped)
+
+    # ②.5 删除残句条目（v1.30.91）
+    # 来源有两类：裁剪收缩砍在引号/宾语中间（已在 trim_to_limit 里拦），以及
+    # **模型原始输出就写残了**。后者拦不到，只能在这里统一兜住。
+    # 保护：删完必须仍有 ≥3 个**有内容**的板块，否则整批不删（宁可留一条残句，
+    # 也不要因为清理导致板块整节消失、正文闸门判残篇）。
+    # 注意闸门必须数「有要点的板块」而不是「有标题的行」：本函数第 ① 步会先把
+    # 缺失标题补齐（补成空壳），拿它数会得到虚高的 4，实际删完只剩空标题。
+    def _sections_with_bullets(ls):
+        n, has = 0, False
+        for ln in ls:
+            if _section_title(ln) is not None:
+                if has:
+                    n += 1
+                has = False
+            elif _is_bullet(ln):
+                has = True
+        return n + (1 if has else 0)
+
+    _broken = [ln for ln in out if _is_bullet(ln) and _is_broken_item(ln)]
+    if _broken:
+        _keep = [ln for ln in out if not (_is_bullet(ln) and _is_broken_item(ln))]
+        _n_sec = _sections_with_bullets(_keep)
+        if _n_sec >= 3 and _sections_with_bullets(out) >= 3:
+            out = _keep
+            log("成稿收尾：删除 %d 条残句（引号未闭合/只剩动词无宾语）" % len(_broken))
+        else:
+            log("成稿收尾：%d 条残句未删（删完只剩 %d 个有内容的板块，会判残篇）"
+                % (len(_broken), _n_sec))
 
     # ③ 删除「标题下面没有任何要点」的空板块（如重要人物观点被裁剪整节删空后只剩空标题）
     cleaned, i = [], 0
@@ -4060,10 +4174,16 @@ def _semantic_bare_subnets(cfg, items, tag=""):
         "金额、百分比、人数等 → 不是子网编号。\n"
         "只输出你判定为**子网编号**的数字，每行一个，格式 `- 数字N`，例如 `- 数字88`。"
         "一条都不算就输出 `无`。不要解释。\n"
-        "——候选——\n%s\n——结束——\n" % "\n".join(lines)
     )
+    # v1.30.91 修：这里原来写成 call_llm(cfg, "", ...)——user 消息传空串，
+    # kimi 直接 400「the message with role 'user' must not be empty」，
+    # 于是 `_semantic_bare_subnets` 每次都失败、被 try 吞掉，只留一行日志：
+    # 「纯数字语义判定失败（跳过这些候选）」。后果是所有「群里只说数字『88』」
+    # 的子网永远进不了覆盖校验，等于这条功能从上线起就没生效过。
+    # 现在候选清单放 user 消息，规则放 system 消息，两边都不为空。
+    user_msg = "——候选——\n%s\n——结束——" % "\n".join(lines)
     try:
-        out = call_llm(cfg, "", system_prompt=prompt, tries=2).strip()
+        out = call_llm(cfg, user_msg, system_prompt=prompt, tries=2).strip()
     except Exception as e:
         log("%s纯数字语义判定失败（跳过这些候选）：%s" % (tag, e))
         return {}

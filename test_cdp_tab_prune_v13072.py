@@ -17,6 +17,7 @@ sys.path.insert(0, HERE)
 
 import community_fetch as CF
 import dtt_cdp_guard as G
+from testver import at_least
 import pipeline as P
 
 PASS = FAIL = 0
@@ -30,7 +31,7 @@ def ck(name, cond, extra=""):
 print("=== v1.30.72 CDP 标签清理自愈测试 ===")
 
 # ---- 1. 版本号 ----
-ck("流水线版本 v1.30.72+", P.__version__ in ("1.30.72", "1.30.73", "1.30.74", "1.30.75", "1.30.76", "1.30.77"), P.__version__)
+ck("流水线版本 v1.30.72+", at_least(P.__version__, "1.30.72"), P.__version__)
 
 # ---- 2. community_fetch.prune_cdp_tabs ----
 print("-- 2. 取数侧标签清理 --")

@@ -24,6 +24,7 @@ import json
 import os
 import tempfile
 
+from testver import at_least
 import pipeline as P
 import tg_group_fetch as G
 import tg_listener as T
@@ -171,7 +172,7 @@ ck(parsed.mode == "daily" and parsed.dtt and parsed.channel == "rao"
    and parsed.extra == ["昨日"], "--dtt 与位置参数混排解析正确")
 
 # ===== 9) 版本 =====
-ck(P.__version__ in ("1.30.58", "1.30.59", "1.30.60", "1.30.61", "1.30.62", "1.30.63", "1.30.64", "1.30.65", "1.30.66", "1.30.67", "1.30.68", "1.30.69", "1.30.70", "1.30.71", "1.30.72", "1.30.73", "1.30.74", "1.30.75", "1.30.76", "1.30.77"), "版本号 1.30.58+")
+ck(at_least(P.__version__, "1.30.58"), "版本号 1.30.58+")
 
 print("PASS %d / FAIL %d" % (len(PASS), len(FAIL)))
 for f in FAIL:

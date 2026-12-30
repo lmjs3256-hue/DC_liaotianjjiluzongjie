@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 
+from testver import at_least
 import pipeline as P
 import dtt_realtime_push as R
 
@@ -19,7 +20,7 @@ def ck(cond, name):
     (PASS if cond else FAIL).append(name)
 
 
-ck(P.__version__ in ("1.30.66", "1.30.67", "1.30.68", "1.30.69", "1.30.70", "1.30.71", "1.30.72", "1.30.73", "1.30.74", "1.30.75", "1.30.76", "1.30.77"), "版本号 1.30.66")
+ck(at_least(P.__version__, "1.30.66"), "版本号 1.30.66")
 ck(R.INTERVAL == 30, "默认间隔 30 秒（5 秒实测不稳定已回退）")
 
 # ===== 1) Const 识别：变体命中，其他人/相似词不误伤 =====

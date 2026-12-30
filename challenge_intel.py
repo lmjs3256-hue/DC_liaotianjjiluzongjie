@@ -325,8 +325,52 @@ def _age_ok(registration_timestamp, log=None):
         return None
 
 
+def _running_under_test():
+    """判断是否跑在测试进程里（供缓存/日志类副作用自行避让）。
+
+    v1.30.93：12-30 20:01 一次 `python test_*.py` 全量跑测把 exports/_challenge_cache.json
+    覆盖成了只有 SN74 一行的 mock 数据。原因是若干测试 mock 了 `_rows` /
+    `G._api_all` 后直接调 `C.collect({})`，而 collect 成功取数即 `_save_cache`
+    ——mock 数据就这样写进了生产快照，之后真实 429 降级时会读到假数据。
+    生产快照应是全表 532 行，不该由测试决定。
+
+    判据放在本模块而非各测试：新增测试忘了隔离也不会污染，从源头避让。
+    """
+    import sys as _sys
+    if _sys.modules.get("unittest") is not None and "unittest" in _sys.modules:
+        # 只有在 unittest 已被导入且正在跑用例时才算（避免误伤正常 import unittest 的脚本）
+        if any("unittest" in (getattr(f, "__module__", "") or "")
+               for f in _inspect_stack()):
+            return True
+    argv = " ".join(_sys.argv or [])
+    if "pytest" in argv or "py.test" in argv:
+        return True
+    main = _sys.modules.get("__main__")
+    script = getattr(main, "__file__", "") or ""
+    base = os.path.basename(script)
+    return base.startswith("test_") and base.endswith(".py")
+
+
+def _inspect_stack(limit=8):
+    """取当前调用栈的若干帧；失败返回空列表（不影响主流程）。"""
+    frames = []
+    try:
+        import inspect
+        for fr in inspect.stack()[1:1 + limit]:
+            frames.append(fr.frame)
+    except Exception:
+        pass
+    return frames
+
+
 def _save_cache(locks, owners, pools, metrics):
-    """取数成功后落盘一份链上快照，供 429 限流时降级使用（v1.30.60）。"""
+    """取数成功后落盘一份链上快照，供 429 限流时降级使用（v1.30.60）。
+
+    v1.30.93：测试进程内不落盘（见 `_running_under_test` 的说明）。
+    2026-12-30 一次跑测把生产快照覆盖成只有 SN74 一行的 mock 数据。
+    """
+    if _running_under_test():
+        return
     try:
         payload = {
             "ts": datetime.datetime.now(_TZ8).isoformat(),

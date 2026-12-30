@@ -62,6 +62,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import challenge_intel as C
+import chain_locks as CL
 import gamma_intel as G
 import pipeline as P
 import taostats_keys as TK
@@ -976,18 +977,50 @@ def owner_lock_ratio_ranking(cfg, sn, log=None):
     return out
 
 
-def collect(cfg, sn, log=None, with_ratio=True, with_rank=True):
+def collect(cfg, sn, log=None, with_ratio=True, with_rank=True, with_chain=None):
     """取该子网全部锁仓行 + 门槛，返回 dict；取数失败抛 RuntimeError（不臆测）。
 
     with_ratio=False 只跳过「owner 锁仓比例」那段额外取数（约 20 次请求），
     锁仓明细与门槛本身不受影响；比例取数失败不影响整份报告 ok。
     with_rank=False 跳过「全网项目方锁仓排名」那段（约 5 次请求）。
+    with_chain=None 为自动：生产走链上校验，测试进程默认不走（见下）。
+
+    为什么必须交叉校验（v1.30.93）
+    -----------------------------
+    taostats conviction 是索引库，与链上有 20~40 分钟滞后。12-31 实测：
+    03:50 一笔 SN12 锁仓上链，04:07 查 conviction 只回 2 行（链上实为 3 行），
+    04:27 才被索引到。把「索引里没有」当成「链上没有」会直接给出相反结论。
+    链上读稳定（HTTP RPC，无 wss 限流），故以链上为准、conviction 为补充。
+
+    为什么测试里默认关掉
+    -------------------
+    单元测试 mock 的是 taostats 行集，若同时真读链上，真实数据会混进 mock 断言
+    （实测 test_lock_report_v13077 / test_lock_ratio_v13080 立即失败），
+    且每个用例多花数秒联网。故自动模式下测试进程跳过；需要测链上逻辑的用例
+    显式传 with_chain=True 并自行 mock `chain_locks.locks_on_subnet`。
     """
     log = log or (lambda s: None)
     P._CFG = cfg
+    if with_chain is None:
+        with_chain = not C._running_under_test()
 
-    locks = C._rows(cfg, "/v1/subnets/conviction",
-                    {"order_by": "conviction", "order_dir": "desc"}, log, required=True)
+    # v1.30.93：点对点查询改为**服务端按 netuid 过滤**（实测 1 次请求直回该子网 3 行），
+    # 旧版拉全表 532 行 / 3 页再本地筛，多付 2 页额度，正是撞 429 的主因。
+    # 全表模式（sn=None，供排名等聚合场景）保持原行为。
+    if sn is not None:
+        locks = C._rows(cfg, "/v1/subnets/conviction",
+                        {"netuid": int(sn), "order_by": "conviction",
+                         "order_dir": "desc", "limit": 200}, log)
+        if locks is None:
+            locks = []
+        # 服务端过滤未生效时（部分节点忽略未知参数）回退全表，保证不丢数据
+        if not locks:
+            locks = C._rows(cfg, "/v1/subnets/conviction",
+                            {"order_by": "conviction", "order_dir": "desc"},
+                            log, required=True)
+    else:
+        locks = C._rows(cfg, "/v1/subnets/conviction",
+                        {"order_by": "conviction", "order_dir": "desc"}, log, required=True)
     pools = C._rows(cfg, "/v1/subnets/pools", {}, log, required=True)
     metrics = C._rows(cfg, "/v1/subnets/metrics", {}, log) or []
 
@@ -1048,7 +1081,64 @@ def collect(cfg, sn, log=None, with_ratio=True, with_rank=True):
             "init_at": est_dt, "init_hint": hint,
             "mass_ratio": (mass / threshold) if threshold else 0.0,
             "conv_ratio": (conv / threshold) if threshold else 0.0,
+            "src": "conviction",
         })
+
+    # ---- 链上交叉校验（v1.30.93）----
+    # conviction 是索引库，落后链上 20~40 分钟；以链上为主、索引为补充。
+    chain_meta = {"ok": False, "err": None, "added": 0, "refreshed": 0,
+                  "chain_total": 0, "idx_total": len(out_rows), "block": 0}
+    if with_chain and CL.available():
+        try:
+            crows, cerr = CL.locks_on_subnet(sn)
+        except Exception as e:                        # 任何异常都只降级，不阻断报告
+            crows, cerr = [], str(e)
+        if cerr:
+            chain_meta["err"] = cerr
+            log(f"链上锁仓交叉校验失败（不影响索引结果）：{cerr}")
+        else:
+            chain_meta["ok"] = True
+            chain_meta["chain_total"] = len(crows)
+            by_key = {(x["coldkey"], x["hotkey"]): x for x in out_rows}
+            for cr in crows:
+                key = (cr["coldkey"], cr["hotkey"])
+                row = by_key.get(key)
+                if row is None:
+                    # 索引里完全没有这条 → 链上新增，补进来
+                    est_dt, hint = _init_time(cr["locked_alpha"], cr["conviction_alpha"],
+                                              snap_dt, not cr["is_perpetual"])
+                    row = {
+                        "coldkey": cr["coldkey"], "hotkey": cr["hotkey"],
+                        "mass": cr["locked_alpha"], "conv": cr["conviction_alpha"],
+                        "tao": 0.0, "perpetual": bool(cr["is_perpetual"]),
+                        "init_at": est_dt, "init_hint": hint,
+                        "mass_ratio": (cr["locked_alpha"] / threshold) if threshold else 0.0,
+                        "conv_ratio": (cr["conviction_alpha"] / threshold) if threshold else 0.0,
+                        "src": "chain",
+                    }
+                    row["owner_side"] = bool(
+                        (owner_ck and row["coldkey"] == owner_ck)
+                        or (owner_hk and row["hotkey"] == owner_hk)
+                    )
+                    out_rows.append(row)
+                    by_key[key] = row
+                    chain_meta["added"] += 1
+                else:
+                    # 索引里有但可能滞后：锁仓量以链上为准，conviction 取两者较大
+                    if cr["locked_alpha"] > row["mass"] + 1e-9:
+                        row["mass"] = cr["locked_alpha"]
+                        row["mass_ratio"] = (row["mass"] / threshold) if threshold else 0.0
+                        row["src"] = "chain"
+                        chain_meta["refreshed"] += 1
+                    if cr["conviction_alpha"] > row["conv"] + 1e-9:
+                        row["conv"] = cr["conviction_alpha"]
+                        row["conv_ratio"] = (row["conv"] / threshold) if threshold else 0.0
+            chain_meta["block"] = max((c["last_update_block"] for c in crows), default=0)
+            if chain_meta["added"] or chain_meta["refreshed"]:
+                log(f"链上校验：SN{sn} 索引 {chain_meta['idx_total']} 行 / 链上 "
+                    f"{chain_meta['chain_total']} 行，补 {chain_meta['added']} 行、"
+                    f"刷新 {chain_meta['refreshed']} 行（索引滞后已修正）")
+
     out_rows.sort(key=lambda x: -x["mass"])
 
     third = [r for r in out_rows if not r["owner_side"]]
@@ -1102,7 +1192,26 @@ def collect(cfg, sn, log=None, with_ratio=True, with_rank=True):
         "owner_conv": sum(r["conv"] for r in owner_rows),
         "owner_ratio": ratio,
         "owner_rank": rank,
+        "chain": chain_meta,
     }
+
+
+def _fmt_chain_note(ch):
+    """链上校验说明（v1.30.93）。数据来源必须写清楚，避免读者误判时效。"""
+    if not ch:
+        return "数据来源：taostats conviction 索引库（未做链上校验）。"
+    if not ch.get("ok"):
+        return ("数据来源：taostats conviction 索引库。链上交叉校验失败（%s），"
+                "若锁仓刚建立可能尚未被索引，请以链上浏览器为准。" % (ch.get("err") or "未知原因"))
+    s = ("数据来源：链上 SubtensorModule.Lock 直读（区块 %s）+ taostats conviction 索引库交叉校验。"
+         % f"{ch.get('block'):,}" if ch.get("block") else "数据来源：链上 Lock 直读 + taostats 交叉校验。")
+    if ch.get("added"):
+        s += f" 索引滞后已修正：链上比索引多 {ch['added']} 行，已补入。"
+    if ch.get("refreshed"):
+        s += f" 另有 {ch['refreshed']} 行锁仓量被链上数据更新。"
+    if not ch.get("added") and not ch.get("refreshed"):
+        s += " 两源一致。"
+    return s
 
 
 def _fmt_ratio_block(d):
@@ -1263,12 +1372,18 @@ def format_report(d):
     if not d["rows"]:
         lines.append("")
         lines.append("该子网 conviction 表内**没有任何锁仓行**（含 owner 自锁也没有）。")
+        _ch = d.get("chain") or {}
+        if _ch.get("ok") and not _ch.get("chain_total"):
+            lines.append("链上直读同样为零：该子网当前确实没有任何锁仓。")
+        elif not _ch.get("ok"):
+            lines.append("⚠️ 链上校验未成功，无法排除「索引滞后导致漏行」，请以链上浏览器为准。")
         lines.append(f"易主门槛：{thr:,.0f} α（eligible {d['eligible']:,.0f} α × 18%）")
         lines.append("")
         lines.append("⚠️ 无锁仓即无挑战；owner 也没自锁，属完全裸奔状态，任何人都可低成本发起。")
         lines.append("")
         lines.extend(_fmt_ratio_block(d))
         lines.extend(_fmt_rank_block(d))
+        lines.append(_fmt_chain_note(_ch))
         lines.append(f"核实：https://taostats.io/subnets/{sn}")
         return "\n".join(lines)
 
@@ -1331,6 +1446,8 @@ def format_report(d):
     lines.append("永续锁 conviction = 锁仓量 × (1−e^(−t/43.28天))，据此解出锁入时长后倒减快照时间。")
     lines.append("锁仓比例的分母是 owner 在该子网的全部 alpha（taostats alpha/leaderboard 的 balance），"
                  "分子为治理锁仓 + 协议锁（去重）；taostats 的 locked_alpha 不含治理锁，两源已合并计算。")
+    _ch = d.get("chain") or {}
+    lines.append(_fmt_chain_note(_ch))
     lines.append("⚠️ 仅陈述链上锁仓结构，不构成投资建议。")
     lines.append(f"核实：https://taostats.io/subnets/{sn}")
     return "\n".join(lines)

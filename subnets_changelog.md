@@ -325,3 +325,12 @@
 - 新增：SN139 Tisney
 - 改名：SN134 Chain Insights（旧名：Unknown）
 - 新增：SN140 Unknown
+
+## 2026-12-28
+- 改名：SN44 Autonomy（旧名：Score）
+- 改名：SN66 Arbos（旧名：conjectures）
+- 改名：SN140 Honmono（旧名：Unknown）
+- 新增：SN142 RADiant
+- 新增：SN145 Unknown
+- 新增：SN144 Unknown
+- 新增：SN143 Unknown

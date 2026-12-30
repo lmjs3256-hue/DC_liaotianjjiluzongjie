@@ -1,6 +1,6 @@
 # Bittensor 子网对照表（自动生成，勿手改）
 
-> 来源：https://taostats.io/subnets 的链上子网身份（SubnetIdentitiesV2），最后更新：2026-12-21
+> 来源：https://taostats.io/subnets 的链上子网身份（SubnetIdentitiesV2），最后更新：2026-12-28
 > 只记录**当前**业务；描述缺失一律写「未知」。被注销的编号单独列在文末。
 
 | SN | 子网名 | 业务 |
@@ -49,7 +49,7 @@
 | 41 | Almanac | 未知 |
 | 42 | CADmind（旧名：Unknown） | 未知 |
 | 43 | Graphite | 未知 |
-| 44 | Score | 未知 |
+| 44 | Autonomy（旧名：Score） | 未知 |
 | 45 | AlphaRidge.ai | 未知 |
 | 46 | Instant | 未知 |
 | 47 | Optia（旧名：GPUForge） | 未知 |
@@ -71,7 +71,7 @@
 | 63 | Enigma | 未知 |
 | 64 | Chutes | 未知 |
 | 65 | True Performance Network | 未知 |
-| 66 | conjectures | 未知 |
+| 66 | Arbos（旧名：conjectures） | 未知 |
 | 67 | Harnyx | 未知 |
 | 68 | NOVA | 未知 |
 | 69 | Herald | 未知 |
@@ -145,5 +145,9 @@
 | 137 | Prexon AI | 未知 |
 | 138 | Unknown | 未知 |
 | 139 | Tisney | 未知 |
-| 140 | Unknown | 未知 |
+| 140 | Honmono（旧名：Unknown） | 未知 |
 | 141 | TensorArx | 未知 |
+| 142 | RADiant | 未知 |
+| 143 | Unknown | 未知 |
+| 144 | Unknown | 未知 |
+| 145 | Unknown | 未知 |

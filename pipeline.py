@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.93"
+__version__ = "1.30.94"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -903,6 +903,50 @@ SUBSTANCE = re.compile(
     r"launch\w* subnet|new subnet|register\w* subnet|announce|deploy|migrat\w*|"
     r"listing|\bcex\b|\bdex\b|airdrop|whale|\bdump\b|\bpump\b|liquidit)", re.I)
 
+# ----------------------------------------------------------------------------
+# v1.30.94 生态话题词表（用户需求原话：「群聊话题只要和 Bittensor 生态有关的，
+# 都要总结，不要轻易过滤」「群聊大篇幅聊的问题一定是重点问题」）
+#
+# 事故背景：12-30 群里有 131 条消息在讨论同一场漏洞事件（链被攻击、停块、
+# 量子钱包被绕过、损失 12.4M、追回、重启），是全群当天的绝对主线。但旧版
+# `is_substantive()` 只认 SUBSTANCE 里那 40 来个词，`it's a hack`、
+# `the chain had a vulnerability`、`hacker got 7871 ETH out (~12.4M)` 这些
+# **一句话就是当天最重要事实**的消息，全部因为没有命中关键词被当水聊丢弃。
+# 结果日报把主线只剩一句「mcjkula 称团队会全力审查升级」，通篇看不到损失数字。
+#
+# 1723 条消息只留 369 条、丢掉 1354 条，其中 82 条明显是生态讨论、269 条是
+# 60 字以上的完整论述。这不是「过滤噪音」，是把主线扔了。
+#
+# 现在的口径：**只过滤「确定与 Bittensor 无关」的内容**（表情、纯链接、求赞、
+# 纯寒暄、与币圈无关的生活闲聊），凡落在生态语义场里的一律保留给模型判断。
+# 宁可让模型多读 300 条，也不许主线被静默删掉。
+# ----------------------------------------------------------------------------
+ECO_TOPIC = re.compile(
+    r"(?i)(hack\w*|exploit\w*|attack\w*|breach\w*|vulnerab\w*|drain\w*|stolen|theft|"
+    r"hacker|malicious|phish\w*|compromis\w*|incident|outage|"
+    r"quantum|post[- ]?quantum|\bpq\b|signature|signing|forge|"
+    r"audit\w*|patch\w*|hotfix|bug\b|fix\w*|upgrade\w*|"
+    r"recover\w*|compensat\w*|refund\w*|reimburse\w*|make whole|"
+    r"resume\w*|restart\w*|rollback|revert|halt\w*|pause\w*|freeze|frozen|"
+    r"governance|proposal|propose|vote|voting|council|senate|"
+    r"treasury|emission\w*|halving|inflation|deflation|"
+    r"bridge|wtao|substrate|polkadot|dot\b|parachain|"
+    r"validator\w*|miner\w*|mining|staking|stake\w*|unstake\w*|delegat\w*|"
+    r"conviction|lock\w*|unlock\w*|vesting|"
+    r"subnet\w*|\bsn\b|netuid|tao\b|alpha\b|dtao|"
+    r"price|market\s?cap|valuation|revenue|income|earnings|burn\w*|buyback|"
+    r"roadmap|whitepaper|tokenomics|launch\w*|release\w*|ship\w*|"
+    r"incentive\w*|reward\w*|yield|apr|apy|"
+    r"team\b|founder|dev\w*|repo|github|codebase|commit|"
+    r"registration|dereg\w*|immunity|alpha\s?out|protocol\s?alpha)")
+
+# 明确「与 Bittensor 无关」的水聊特征——只有命中这些才丢
+_CHITCHAT = re.compile(
+    r"(?i)^(?:\s*(?:gm|gn|good morning|good night|hi|hello|hey|yo|sup|thanks|thx|ty|"
+    r"lol|lmao|haha|hah|xd|ok|okay|k|cool|nice|wow|damn|wtf|omg|yes|no|yeah|yep|nope|"
+    r"true|same|agreed|fair|exactly|fr|facts|\+1)\b[\s!.?]*)+$")
+
+
 NAMES = re.compile(
     r"(lium|leadpoe\w*|engy|score|babelbit|djinn|iota|herald|minotaur|niome|almanac|"
     r"redteam|bitsec|yanez|vanta|zils|synth|siam|\bfish\b|const|maciej|oscar|\bcow2|"
@@ -937,23 +981,45 @@ def is_substantive(content):
     - v1.30.22：**纯推文链接消息必须保留**——用户规则「链接不能剥离，要解读内容」。
       x.com/twitter.com (status/) 链接即使正文为空，也要进日报输入做四要素解读；
       其他纯链接（如 cdn 图片、一般网址）仍按水聊处理。
+
+    v1.30.94（用户原话「群聊话题只要和 Bittensor 生态有关的，都要总结，不要轻易过滤」）：
+    把判定口径从「**命中白名单关键词才留**」改成「**命中明确水聊特征才丢**」。
+    原因：旧白名单只有 40 来个词，12-30 群里刷屏的漏洞事件
+    （`it's a hack`、`the chain had a vulnerability`、`hacker got 7871 ETH (~12.4M)`）
+    一条都不含这些词，于是当天最核心的 82 条讨论被静默丢弃，日报只剩一句转述。
+    现在的顺序：
+      ① 纯推文链接 → 无条件留（要做四要素解读）；
+      ② 命中明确寒暄/附和（gm/lol/ok…）且无任何生态词 → 丢；
+      ③ 命中 SUBSTANCE / NAMES / MEMBERS / ECO_TOPIC / 裸子网号 → 留；
+      ④ 其余（有话要说但没命中词表的长句）→ **默认留**，交给模型判断。
+    第 ④ 条是关键：宁可让模型多读几百条，也不许把主线当噪音删掉。
+    真正的降噪交给 prompt 的内容边界，而不是在这里一刀切。
     """
     if not content:
         return False
-    # 纯推文链接：无条件保留，交给 verify_daily_links 抓正文解读（失败如实标注）
+    # ① 纯推文链接：无条件保留，交给 verify_daily_links 抓正文解读（失败如实标注）
     if re.search(r"(?i)https?://(?:www\.)?(?:x\.com|twitter\.com)/\S*status/\d+", content):
-        return True
-    if SUBSTANCE.search(content) or NAMES.search(content) or MEMBERS.search(content):
         return True
     # 剥离 URL 与 Discord @mention，只对「人话正文」判断，避免链接数字/ID 引入噪音
     body = re.sub(r"https?://\S+", " ", content, flags=re.I)
     body = re.sub(r"<@!?\d+>", " ", body)
-    body = re.sub(r"@[\w.]+", " ", body)
-    if not body.strip():
+    body = re.sub(r"@[\w.]+", " ", body).strip()
+    if not body:
         return False
+    # ② 明确寒暄/附和：只有整条几乎全是这些词时才丢
+    if _CHITCHAT.match(body) or (_nchars(body) <= 8 and _CHITCHAT.search(body)):
+        return False
+    # ③ 命中任一类实质信号 → 留
     if SUBSTANCE.search(body) or NAMES.search(body) or MEMBERS.search(body):
         return True
-    return bool(BARE_SN.search(body))
+    if ECO_TOPIC.search(body):
+        return True
+    if BARE_SN.search(body):
+        return True
+    # ④ 兜底：没命中词表但有实际内容 → 默认保留，交给模型按 prompt 的内容边界筛
+    #    门槛用 12 字：再短的（"nice one"、"so true man"）已由 ② 覆盖或信息量为零。
+    return _nchars(body) >= 12
+
 
 def _msg_time(m, day_date=None):
     """Discord 时间戳是 UTC，转成北京时间显示；跨日补录的消息加「次日」前缀。
@@ -1235,6 +1301,16 @@ SYSTEM_PROMPT = (
     "每条一句说清「谁/什么 + 关键结论」，写得越短越好、意思说全即可，"
     "并把关键人物、**SN编号/子网名**、事件用 **加粗**；子网异动、上线、rug、机制变更、算力变化都写在这里，"
     "用 ⚠️ 或 ✅ 标注。**本节即子网动向的唯一出口，不要再单列子网汇总小节，避免重复**）\n"
+    "- **排序硬规则（最高优先级）**：本节必须**按事件影响量级从大到小排**，"
+    "**第一条必须给出当天最大的那件事**（通常是全群刷屏讨论的那个话题，见下方【当天主线声明】），"
+    "**绝不能把子网级别的琐碎异动放在第一条、把主线挤到后面**。\n"
+    "  判断量级的顺序：① 影响整个网络/全链的事件（安全事件、停链、通胀与排放机制变更、"
+    "治理提案）> ② 涉及资金量级最大的事件 > ③ 单子网的 owner/机制变化 > ④ 个人观点与传闻。\n"
+    "- **金额与损失必须落地**：凡是聊到被盗、损失、回购、赔偿、融资这类涉及钱的，"
+    "**必须把原文出现过的金额/数量写出来并标明是谁说的**（如「X 称约 15.9 万 TAO」）。"
+    "原文有几种不同口径就并列写几种（「A 称 15.9 万、B 的链上表列为 229,157」），"
+    "**绝对不许自己取中间值、四舍五入成一个原文没有的数字**。"
+    "如果某个关键数字原文只在表格/截图中出现，也要把它写进正文——读者最需要的就是这个量级。\n"
     "**👥 重要人物观点**（Bittensor 价格高度依赖社区情绪，**核心人物的表态与判断本身就是重要信号，必须重视、不得轻视**。\n"
     "- **输入里打了 ★核心 标记的人（当天有发言的话）——其每一条与子网/机制/市场判断严格相关的实质发言都必须逐条写进本节，严禁当「普通群友」过滤、严禁用「无值得单列者」一笔带过**。一人有多条相关发言就分条列全，只要表达了判断、逻辑、立场、质疑、数据就必须保留。\n"
     "- **本节只提炼与子网严格相关的话题（用户硬规则）**：核心人物的寒暄、问候、玩笑、生活琐事、跑题调侃一律**不写进本日报**，也不要写「其余为寒暄/玩笑/问候」「其余略」这类兜底句——那属于水聊，由另一份「群聊侧记」单独呈现。日报里只保留他对子网/代币机制/项目进展/买卖判断的明确表态。\n"
@@ -1275,10 +1351,24 @@ SYSTEM_PROMPT = (
     "- 数字只留关键的（金额、TAO 数、涨幅、时间窗），次要数字删掉；形容词能删就删。\n"
     "- **精炼不等于省略**：当天发生的子网事件、机制变更、明确质疑、未解答的疑问都必须保留，"
     "只是用更短的话说清；宁可删形容词，也不能丢事实。\n"
-    "- **子网全覆盖（最高优先级，用户硬规则）**：当天消息里**凡是被明确提到的子网编号或子网名，"
-    "哪怕只有一个人说了一句话，也必须在日报里体现**，写清「**谁 + 对哪个子网 + 什么观点/什么事实**」。"
-    "严禁因为「只有一句」「热度低」「是小子网」而合并掉、省略掉、或用「其他子网不表」一笔带过。"
-    "一个子网一条，宁可这条只有 15 字，也不许整条消失。\n"
+    "- **子网覆盖（按讨论量分档，不要生硬挂钩）**：被讨论较多的子网要写清「**谁 + 对哪个子网 + "
+    "什么观点/什么事实**」，不得因为「热度低」「是小子网」而整条消失；\n"
+    "  **但绝不允许为了凑覆盖而生造条目**：如果某子网在原文里只是被顺带列进一张表格/清单"
+    "（例如「某某把 SN35 列进某份 dump 表」），**不要把表格逐行拆成一条条子网点名**——"
+    "那样写出来的是零信息复读，读者读完等于没读。正确做法是**把整张表汇总成一条**，"
+    "写清这张表是什么、谁做的、覆盖哪些子网、最关键的几个数字是什么。\n"
+    "  **子网编号只是「指向」，不是「内容」**：一条消息的价值取决于它说清了什么事实或观点，"
+    "不取决于它挂没挂 SN 编号。宁可用 3 条把一件事讲透，也不要 10 条只说「提到了某编号」。\n"
+    "- **话题优先于子网（最高优先级）**：社区讨论的重点常是**跨子网的事件与机制问题**"
+    "（安全事件、量子迁移、emission 变化、回购销毁、治理提案、停链恢复、理赔追回等），"
+    "这类话题**没有 SN 编号也照样是重点**，必须进「必读重点」写清来龙去脉。\n"
+    "  输入里附有【今日讨论热度】区块，**消息条数最多、参与人数最多的那个话题就是当天主线**，"
+    "必须作为「必读重点」的第一条，写清「发生了什么 → 谁说的 → 关键数字 → 还有什么分歧/未解答」，"
+    "不得压缩成一句「某某称团队会处理」这种没有信息量的话。\n"
+    "- **生态相关都要总结（用户硬规则）**：只要话题与 Bittensor 生态有关——技术、机制、代币、"
+    "项目进展、社区情绪、生态争议——哪怕讨论里没出现任何 SN 编号、没出现项目名，也要总结，"
+    "**不要因为「没挂子网」就过滤掉**。判断标准是「这条信息对理解 Bittensor 当下有没有用」，"
+    "而不是「它能不能填进某个子网条目」。\n"
     "- **对话链与引用回复（最高优先级，用户硬规则）**：输入里 @某人 或以「你/他/这个说法」"
     "回应的消息，是对上文某人的**回复/质疑**。这类消息**不能单独当成一条孤立观点、更不能过滤**，"
     "必须和紧邻的上文合并成一条完整对话链，写清「**谁主张 → 谁质疑/回应（原话态度）→ 谁补充/反驳**」；"
@@ -1798,11 +1888,33 @@ def digest_limit(cfg):
 
     用户明确「1200 字不是严格限制，内容较多可适当放宽，不要精简太多漏掉关键信息」。
     这是软上限：模型/机械裁剪只在明显超限时收口，且带 SN 编号的独苗条目永不删。
+
+    v1.30.94：上限改为**按当天信息量动态放宽**（用户原话「群聊大篇幅聊的问题一定是
+    重点问题」）。固定 1600 字在放出全部生态讨论后完全不够用——12-30 放宽过滤后
+    初稿 4708 字，机械裁剪必须砍掉 2/3，砍的正是主线细节（损失口径、责任归属、分歧）。
+    信息量上来了，容量必须跟着上来，否则「放宽过滤」等于白改。
+
+    只放宽有上限：基线 1600 / 封顶 2600。超过封顶还是得砍，保证手机端可读。
+    信息少的日子仍按 1600，不会因为放宽而注水（内容少就该短）。
     """
     try:
-        return max(1200, int((cfg or {}).get("digest_max_chars", 1600) or 1600))
+        base = max(1200, int((cfg or {}).get("digest_max_chars", 1600) or 1600))
     except (TypeError, ValueError):
-        return 1600
+        base = 1600
+    # 显式配置了 digest_hard_max_chars 就以它为准（feishu/TG 分片上限考虑）
+    try:
+        hard = int((cfg or {}).get("digest_hard_max_chars", 2600) or 2600)
+    except (TypeError, ValueError):
+        hard = 2600
+    if hard <= base:
+        return base
+    n_items = int((cfg or {}).get("_day_item_count", 0) or 0)
+    if n_items < 300:
+        return base
+    # 300 条 → 基线；1400 条以上 → 封顶。线性插值，四舍五入到 50 字。
+    ratio = min(1.0, (n_items - 300) / 1100.0)
+    grow = (hard - base) * ratio
+    return int(round((base + grow) / 50.0) * 50)
 
 
 def compress_digest(cfg, digest, lo, hi, system_prompt=None, sanitize_fn=None, cut_hint=None,
@@ -1904,29 +2016,52 @@ _TRIM_KEEP = ("一句话总结", "一句话吐槽", "必读重点", "本周核�
 # ---------------------------------------------------------------------------
 
 # 板块基准分：这个板块的一句话，天生比另一个板块的一句话更重要
+#
+# v1.30.94：主干板块与兜底板块的分差从 25 分拉到 65 分。
+# 事故（12-30 日报「总结敷衍」）：旧值「重要人物观点」45 /「其他细节」20，只差 25 分，
+# 而「带子网编号」一项就加 22 分——于是「fivebytes 将 SN35 列入其…表」这种零信息
+# 复读条拿 48 分，反超「iuac：看过 20 次，看不出用途」这种真观点（45 分）。
+# 裁剪按分排序，结果人物观点 7 条被连删到 1 条，其他细节却留下 19 条（其中 7 条同构复读）。
+# 板块内一句话的价值量级差异，必须大于「有没有提到编号」这种表面特征。
 _SECTION_WEIGHT = {
-    "必读重点": 60, "本周核心趋势": 60, "群内热点": 55,
-    "重要人物观点": 45, "关键人物观点": 45, "子网动态": 45,
-    "分群讨论": 35, "推文核实": 35, "风险汇总": 30, "谁在聊什么": 30,
-    "其他细节": 20, "其他碎屑": 10, "跑题现场": 10, "今日氛围": 10,
+    "必读重点": 95, "本周核心趋势": 95, "群内热点": 90,
+    "重要人物观点": 85, "关键人物观点": 85, "子网动态": 80,
+    "分群讨论": 45, "推文核实": 45, "谁在聊什么": 40,
+    "其他细节": 30, "风险汇总": 30, "其他碎屑": 10, "跑题现场": 10, "今日氛围": 10,
     "一句话总结": 999, "一句话吐槽": 999,          # 结论：永不参与删减
 }
 
 # 内容加分项：(正则, 加分, 说明)。这才是「重要性」的实质——
 # 同样在「必读重点」里，带数字/带子网号/带人名原话的就是比空泛论述更该留。
+#
+# v1.30.94：SN 编号加分 22 → 8。编号只是「指向哪」，不等于「说了什么」；
+# 22 分足以让一句空话反超任何板块基准分差，这是上一版最致命的权重错配。
 _IMPORTANCE_BONUS = (
-    (r"(?i)\bSN\s?\d{1,3}\b", 22, "带子网编号"),
+    (r"(?i)\bSN\s?\d{1,3}\b", 8, "带子网编号"),
     (r"\d+(?:\.\d+)?\s*(?:%|％|倍)", 14, "带百分比"),
     (r"(?:\$\s?\d|\d+(?:\.\d+)?\s*(?:万|亿|k|K|m|M|美元|U\b))", 12, "带金额/量级"),
     (r"\d{4}-\d{2}-\d{2}|\d{1,2}\s*月\s*\d{1,2}\s*[日号]|Q[1-4]|本周|今日|昨日|今天|昨天", 8, "带时间锚点"),
     (r"(?:上线|发布|推出|批准|通过|回购|销毁|解锁|解锁|宕机|下线|注销|合并|迁移|融资|裁员|攻击|漏洞|提案|投票)", 12, "带事件动词"),
     (r"(?:原话|称|表示|认为|反对|支持|警告|点名|转述|证实|否认)", 6, "带明确表态"),
     (r"\"|「|」|“|”", 6, "带原话引用"),
+    # v1.30.94：带具体数量（4 位以上/带千分位）额外加权——
+    # 「229,157 TAO 被抽干」这类损失数字是全篇最硬的信息，必须压过场面话。
+    # 排除 19xx/20xx 年份：那不是「数量」，当年份参与加分属于权重噪声。
+    (r"(?<!\d)(?!(?:19|20)\d{2}(?!\d))\d{1,3}(?:,\d{3})+|(?<!\d)(?!(?:19|20)\d{2}(?!\d))\d{4,}(?!\d)",
+     10, "带具体数量"),
     (r"https?://", -12, "纯链接占位（信息在链接里，正文没展开）"),
 )
 _IMPORTANCE_HEDGE = (
     (r"(?:据说|听说|好像|大概|可能|也许|似乎|未经|待确认|不确定|猜测|传闻)", -10, "不确定表述"),
     (r"(?:哈哈|笑死|lol|meme|梗|brrr|水一下)", -14, "纯情绪/玩笑"),
+    # v1.30.94：零信息复读句式——只声明「某人在某份清单/表格里提到过它」，
+    # 既没观点也没事实，读者读完等于没读。这正是 12-30 那 7 条占掉 300 字的元凶。
+    # 距离上限给到 30 字：实测原句是「列入其「2026 BITTENSOR owner-side dumps」链上数据表」，
+    # 「列入」与「数据表」之间隔了 40 余字的清单名，收太紧会漏判（第一版就漏了）。
+    (r"(?:列入|计入|写进|列在|包含在|收录).{0,30}?(?:数据表|表格|清单|名单|榜单|排行|列表)",
+     -30, "复读清单条目（只说提到了，没说观点）"),
+    # 「原文未说明/未展开/不展开」这类空转元说明，等于什么都没说
+    (r"(?:未展开|未做说明|原文未说明|不展开|没有展开|未详述|无从判断)", -25, "空转元说明"),
 )
 
 # 每个板块起码留 1 条：正文闸门要求四个板块名都在，删空整节等于换回超长完整稿
@@ -1934,6 +2069,13 @@ _MIN_KEEP_PER_SECTION = 1
 # 「其他细节 / 其他碎屑 / 跑题现场 / 今日氛围」这类兜底板块允许被整节删掉，
 # 但只有「全部板块都已经只剩 1 条、还是超限」时才允许（见 trim_to_limit 第 4 步）。
 _FILLER_SECTIONS = ("其他细节", "其他碎屑", "跑题现场", "今日氛围", "风险汇总")
+
+# v1.30.94：主干板块——承载「谁对哪个子网什么观点」的主体内容，**只收缩、不整条删**。
+# 用户原话：「日报总结得这么敷衍」。敷衍的成因不是模型偷懒，是裁剪把主干条目当废话删了：
+# 12-30 实测「重要人物观点」被连删 8 条只剩 mcjkula 一句，而当天有 131 条消息在讨论
+# 同一场漏洞事件。这些条目删掉就永久丢失，而收缩能保留核心事实，所以让它们靠收缩让字数。
+_CORE_SECTIONS = ("必读重点", "本周核心趋势", "重要人物观点", "关键人物观点",
+                  "群内热点", "子网动态")
 
 
 def _item_importance(line, section):
@@ -2035,6 +2177,10 @@ def _count_bullets(block):
 
 # 句末只剩这些动词 = 宾语被砍光了（"coinb_deficiency 表示。" "…称。"）
 _DANGLING_VERB = re.compile(
+    # v1.30.94：句尾出现这些动词、且**前面紧邻否定/程度词**时不算残句——
+    # 「一周多未回复」「无人回应」「没有说」都是完整意思，旧版会误判成残句。
+    # 12-31 实测：「xzistance 称基金会已关闭其验证人，一周多未回复」被误杀。
+    r"(?<![未没不无难])"
     r"(?:表示|称|认为|说明|指出|强调|补充|透露|回应|询问|追问|问|说|讲|"
     r"反驳|质疑|警告|提醒|解释|承认|否认|提到|写道|发文|转述|回复|吐槽)"
     r"\s*[。！？]?\s*$")
@@ -2065,6 +2211,15 @@ def _is_broken_item(line):
     if not core:
         return True
     if _DANGLING_VERB.search(core):
+        return True
+    # v1.30.94：③ 句末是裸数字/量词的残尾——「magiekarp 转发的BSCNews写195。」
+    # 「损失约 15.9 万。」这类。原因：逗号级收缩按标点从后往前删，会把
+    # 「…写 195 万美元」砍成「…写 195」，读者只看到一堆没有量纲的数字，
+    # 比不写还糟（而且看起来像精确数据，更危险）。
+    # 判据收紧到只看句末 12 字内：数字后面没有任何单位/名词，就认为是残尾。
+    _tail = core[-12:]
+    if re.search(r"(?:写|为|有|约|达|至|是|报|记|损失|跌|涨|流出|抽干|被盗)"
+                 r"[^。，、；]{0,3}?\d{1,3}(?:\.\d+)?\s*(?:万|亿|k|K|m|M)?$", _tail):
         return True
     return False
 
@@ -2123,6 +2278,27 @@ def trim_to_limit(digest, hi, log_fn=None):
         再加保险）。整节删除前必须先过这道判断，否则删完只能回退超长完整稿。"""
         return len(titled_blocks()) >= 3
 
+    def _big_nums(t):
+        """抽出句子里的「大额数字」与百分比，用于收缩时保护关键数据（v1.30.94）。
+
+        为什么需要：第 3 步（句号级收缩）与第 4 步（逗号级收缩）都是「从后往前 pop」，
+        旧版只检查「SN 编号还在不在」。12-30 的漏洞主线原本写着
+        「…转走 22.9 万 TAO，损失 3900 万美元」，收缩到数字被砍掉，成稿只剩
+        「…并转走 TAO」——全篇最硬的损失量级就这样静默消失。
+        这个函数定义在公共作用域，两步共用（第一版只写在第三步内部，第四步会 NameError）。
+        """
+        out = set()
+        for mm in re.finditer(r"(\d{1,3}(?:,\d{3})+|\d{4,})", t or ""):
+            try:
+                v = int(mm.group(1).replace(",", ""))
+            except ValueError:
+                continue
+            if 10000 <= v < 10 ** 13 and not (7_000_000 <= v <= 12_000_000):
+                out.add(v)
+        for mm in re.finditer(r"(\d+(?:\.\d+)?)\s*(?:%|％)", t or ""):
+            out.add("pct:" + mm.group(1))
+        return out
+
     try:
         # ---- 1) 按重要性逐条删 ----
         # 关键：先把「兜底板块（其他细节/碎屑/跑题/风险汇总）」的要点全部列入候选，
@@ -2131,6 +2307,18 @@ def trim_to_limit(digest, hi, log_fn=None):
         # 而去删主干板块 50 多分的干货。
         # v1.30.90 第一版就在这踩过坑：8 分的废条被「每节保 1 条」护住，
         # 转而把「人物观点」53 分那条删了。
+        #
+        # v1.30.94：主干板块（field `_CORE_SECTIONS`）在这一步**完全不做整条删除**。
+        # 事故（12-30 日报被批「敷衍」）：旧逻辑把四个板块放进同一个候选池按分删，
+        # 「其他细节」基准 20 + SN 编号 22 就够压过「重要人物观点」基准 45 的普通条目，
+        # 于是人物观点从 7 条被连删 8 次只剩 1 条，其他细节却留了 19 条（7 条同构复读）。
+        # 主干板块的每一条都是「谁对什么表态」，删掉就永久丢失；而第 3、4 步的收缩
+        # 能把同一条压到只剩核心事实。所以顺序必须是「先删非主干 → 再收缩主干」，
+        # 绝不能让主干在「还没试过收缩」的时候就被整条删除。
+        #
+        # 注意：这里**不设 allow_core 兜底轮**。第一版写了 allow_core=True 的第二轮，
+        # 它跑在第 3、4 步收缩之前，等于主干还是先被删（12-31 实测「重要人物观点」
+        # 就是被这一轮删空的，收缩一步都没轮到）。真正的兜底在第 6 步。
         for tier in (1, 2):
             while _nchars(rebuild()) > hi:
                 cand = []
@@ -2138,6 +2326,8 @@ def trim_to_limit(digest, hi, log_fn=None):
                     if not b["title"]:
                         continue
                     filler = any(k in b["title"] for k in _FILLER_SECTIONS)
+                    if any(k in b["title"] for k in _CORE_SECTIONS):
+                        continue                      # 主干板块：只收缩，不整条删
                     n_bullets = _count_bullets(b)
                     for i, ln in enumerate(b["lines"]):
                         if not _is_bullet(ln):
@@ -2146,6 +2336,13 @@ def trim_to_limit(digest, hi, log_fn=None):
                             continue
                         # 兜底板块：删到 0 条也行；其它板块至少留 1 条骨架
                         if not filler and n_bullets <= _MIN_KEEP_PER_SECTION:
+                            continue
+                        # v1.30.94：含大额数字（>=1万）或百分比的条目**不整条删**——
+                        # 这类条目承载的是「损失多少钱、占多少比例」，是判断量级的唯一依据。
+                        # 需要腾字数时由第 3/4 步收缩它（且收缩时也保数字），
+                        # 但绝不允许整条消失。12-30 实测：主线那条被整条删掉，
+                        # 成稿里 229,157 / 3900 万美元全部消失。
+                        if _big_nums(ln):
                             continue
                         cand.append((_item_importance(ln, b["title"]), b, ln, i, filler))
                 if not cand:
@@ -2163,6 +2360,10 @@ def trim_to_limit(digest, hi, log_fn=None):
                         continue
                 log_fn("机械裁剪：删「%s」%d 分那条（%d 字）→ %d 字"
                        % (b["title"], score, dn, _nchars(rebuild())))
+            if _nchars(rebuild()) > hi:
+                log_fn("机械裁剪：非主干条目已删尽仍超限（%d 字 > %d），"
+                       "转入主干板块收缩（不整条删）" % (_nchars(rebuild()), hi))
+                break
 
         # ---- 2) 先摘掉只剩空壳的兜底板块（标题占字数、却不承载任何信息，代价最小）----
         # 与第 1 步里「删空即整节移除」同一原则，这里补一遍：低分条目删完可能刚好
@@ -2222,10 +2423,17 @@ def trim_to_limit(digest, hi, log_fn=None):
                     # 句子/短语里（"…，更像 OpenRouter 的是 SN28 SayGM。"），截掉就丢了
                     # 归属，这类收缩放弃、换下一条。
                     _sn_before = set(_SN_IN_TEXT.findall(ln))
+                    # v1.30.94：关键数字同样不能因为收缩而消失（见公共 _big_nums 定义）。
+                    # 判据：句子里的**大额数字**（>=1万）与百分比在收缩后必须仍在，
+                    # 否则放弃这条、换下一条收缩。
+                    _num_before = _big_nums(ln)
                     while len(parts) > 1 and _nchars(rebuild()) > hi:
                         parts.pop()
                     _cand_line = "".join(parts).rstrip()
                     if _sn_before and not _sn_before <= set(_SN_IN_TEXT.findall(_cand_line)):
+                        continue
+                    # 大额数字被收缩砍掉 → 放弃这条，换下一条
+                    if _num_before and not _num_before <= _big_nums(_cand_line):
                         continue
                     # v1.30.91：收缩结果成了残句（引号没闭合 / 只剩「谁+动词」）就跳过，
                     # 让别的条目承担这几十个字。实测「问「为什么不买 Synth？」被截到这里。
@@ -2276,6 +2484,7 @@ def trim_to_limit(digest, hi, log_fn=None):
                     # 实测 hi=170 时出现「Cats：这个立场不能写反。」这种只剩尾巴的句子，
                     # 主语和事实全丢了，信息量为零。
                     _parts = list(parts)
+                    _num_before4 = _big_nums(ln)
                     while len(_parts) > 2 and _nchars(rebuild()) > hi:
                         _parts.pop()
                     newln = "".join(_parts).rstrip("，,；;：:")
@@ -2287,6 +2496,11 @@ def trim_to_limit(digest, hi, log_fn=None):
                     _sn_before = set(_SN_IN_TEXT.findall(ln))
                     if _sn_before and not _sn_before <= set(_SN_IN_TEXT.findall(newln)):
                         continue                    # 会丢编号 → 换下一条处理
+                    # v1.30.94：大额数字/百分比被逗号级收缩砍掉 → 也放弃。
+                    # 「…转走 22.9 万 TAO（损失 3900 万美元）」被删成
+                    # 「…转走 22.9 万 TAO」时，金额口径就没了，读者无法判断量级。
+                    if _num_before4 and not _num_before4 <= _big_nums(newln):
+                        continue
                     # v1.30.91：残句（引号未闭合 / 只剩动词无宾语）同样跳过。
                     # 实测「**SN88**：coinb_deficiency 表示。」就是这一步砍成 23 字的结果。
                     if _is_broken_item(newln):
@@ -2331,25 +2545,39 @@ def trim_to_limit(digest, hi, log_fn=None):
         # **只处理 tier 1、2**：tier 3 是「独苗 SN 编号条目」，用户硬规则一条不删，
         # 宁可超字数也不能把它删掉。v1.30.90 初版这里写了 (1, 2, 3)，结果 12-29 真实稿
         # 的 SN12/SN86/SN95/SN117 全从这个后门被删了——这是本次改动里最严重的一个疏漏。
-        for tier in (1, 2):
-            while _nchars(rebuild()) > hi:
-                cand = []
-                for b in blocks:
-                    if not b["title"] or any(k in b["title"] for k in ("一句话总结", "一句话吐槽")):
-                        continue
-                    if _count_bullets(b) <= 1:
-                        continue
-                    for i, ln in enumerate(b["lines"]):
-                        if not _is_bullet(ln) or _sn_tier(ln) != tier:
+        #
+        # v1.30.94：这里同样分两轮——先动非主干板块，主干板块留到最后一轮。
+        # 否则第 1 步刚保护好的「重要人物观点」会从这个后门被削到只剩 1 条，
+        # 等于保护白做（12-30 就是这样只剩 mcjkula 一句的）。
+        for allow_core in (False, True):
+            if _nchars(rebuild()) <= hi:
+                break
+            for tier in (1, 2):
+                while _nchars(rebuild()) > hi:
+                    cand = []
+                    for b in blocks:
+                        if not b["title"] or any(k in b["title"] for k in ("一句话总结", "一句话吐槽")):
                             continue
-                        cand.append((_item_importance(ln, b["title"]), b, ln, i))
-                if not cand:
-                    break
-                cand.sort(key=lambda x: (x[0], -x[3]))
-                score, b, ln, _i = cand[0]
-                b["lines"].remove(ln)
-                log_fn("机械裁剪：兜底删「%s」%d 分那条 → %d 字"
-                       % (b["title"], score, _nchars(rebuild())))
+                        if any(k in b["title"] for k in _CORE_SECTIONS) and not allow_core:
+                            continue
+                        if _count_bullets(b) <= 1:
+                            continue
+                        for i, ln in enumerate(b["lines"]):
+                            if not _is_bullet(ln) or _sn_tier(ln) != tier:
+                                continue
+                            # v1.30.94：与第 1 步一致——含大额数字的条目不在兜底轮整条删，
+                            # 否则前面的保护会从这个后门漏掉（第一版就漏了：
+                            # hi=200 时主线那条仍被整条删走，229,157 照样消失）。
+                            if _big_nums(ln):
+                                continue
+                            cand.append((_item_importance(ln, b["title"]), b, ln, i))
+                    if not cand:
+                        break
+                    cand.sort(key=lambda x: (x[0], -x[3]))
+                    score, b, ln, _i = cand[0]
+                    b["lines"].remove(ln)
+                    log_fn("机械裁剪：兜底删「%s」%d 分那条 → %d 字"
+                           % (b["title"], score, _nchars(rebuild())))
     finally:
         pass
 
@@ -2367,8 +2595,15 @@ def trim_to_limit(digest, hi, log_fn=None):
         if len(bullets) < 2:
             continue
         others = [ln for ln in b["lines"][1:] if not _is_bullet(ln)]
-        b["lines"] = [b["lines"][0]] + sorted(
-            bullets, key=lambda ln: -_item_importance(ln, b["title"])) + others
+        # v1.30.94：「必读重点」的第一条是**模型按事件量级排出的当天最大那件事**，
+        # 不能被按分数重排挤走。分数只衡量「信息密度」，不衡量「事件量级」——
+        # 12-31 实测重排后第一条变成了 SN120 锁仓（分数高），漏洞主线被挤到第 6 条，
+        # 正是用户说的「敷衍」。这里把首条钉住，其余按分数排。
+        head, rest = [], bullets
+        if any(k in b["title"] for k in ("必读重点", "本周核心趋势")) and len(bullets) > 1:
+            head, rest = bullets[:1], bullets[1:]
+        b["lines"] = [b["lines"][0]] + head + sorted(
+            rest, key=lambda ln: -_item_importance(ln, b["title"])) + others
 
     # ---- 8) 收尾：清掉板块内部的连续空行，但保证「标题前有空行」 ----
     # 条目被删掉后会在节内留下连续空行（12-30 实测「其他细节」中间裂开一段空白），
@@ -3712,6 +3947,108 @@ def _mention_label(author, author_ids):
     return _MENTION_ID_RE.sub(repl, author)
 
 
+def _topic_heat_block(items, top=6):
+    """统计当日「大篇幅讨论的话题」，生成给模型看的「今日讨论热度」区块（v1.30.94）。
+
+    为什么需要（用户原话「群聊大篇幅聊的问题一定是重点问题，不要生硬的和子网挂钩」）：
+    旧链路的「重点」信号只有两条——有没有 SN 编号、有没有 🔥 表情回应。两条都漏了
+    「一群人围着同一件事聊了 130 条」这种最真实的热度。12-30 群里 131 条消息全在
+    讨论同一场漏洞事件，但因为很多条既不含「SN」也不含白名单关键词，
+    既没进日报、也没进「必读重点」，最后被压成一句「团队会全力审查升级」。
+
+    做法：按话题词表统计命中消息数，取前 N 个话题，把「话题 → 多少条 → 多少人参与 →
+    时间跨度」写进输入，并明确要求模型把高热话题写进「必读重点」。
+    这样模型拿到的是「群今天在为什么吵」，而不是只剩「哪些子网被提到了」。
+
+    注意：这里**只做统计、不做取舍**——不因为它没挂 SN 编号就降权，
+    也不因为话题词表没覆盖到就丢掉（话题词表只用于聚合提示，不用于过滤）。
+    """
+    TOPICS = (
+        ("安全事件/漏洞", re.compile(
+            r"(?i)(hack\w*|exploit\w*|attack\w*|vulnerab\w*|drain\w*|stolen|theft|breach|"
+            r"hacker|恶意|被盗|漏洞|攻击)")) ,
+        ("量子/PQ 迁移", re.compile(r"(?i)(quantum|post[- ]?quantum|\bpq\b|量子)")),
+        ("锁仓/质押/委托", re.compile(
+            r"(?i)(conviction|lock\w*|unlock\w*|stake\w*|unstake\w*|delegat\w*|vesting|"
+            r"锁仓|质押)")),
+        ("emission/激励/收益", re.compile(
+            r"(?i)(emission\w*|incentive\w*|reward\w*|yield|apr|apy|halving|通胀|激励|收益)")),
+        ("回购/销毁/营收", re.compile(
+            r"(?i)(buyback|buy back|burn\w*|revenue|income|earnings|回购|销毁|营收)")),
+        ("价格/行情/估值", re.compile(
+            r"(?i)(price|market\s?cap|valuation|pump|dump|ath|跌幅|涨幅|行情|估值|价格)")),
+        ("治理/提案/投票", re.compile(
+            r"(?i)(governance|proposal|propose|vote|voting|council|senate|提案|治理|投票)")),
+        ("停链/重启/恢复", re.compile(
+            r"(?i)(halt\w*|pause\w*|resume\w*|restart\w*|rollback|revert|outage|停链|重启|恢复)")),
+        ("理赔/追回", re.compile(
+            r"(?i)(recover\w*|compensat\w*|refund\w*|reimburse\w*|make whole|追回|赔偿|赔付)")),
+        ("注册/注销/owner 变更", re.compile(
+            r"(?i)(regist\w*|dereg\w*|owner\s?swap|immunity|alpha\s?out|注销|注册|易主)")),
+        ("产品/UI/PMF", re.compile(
+            r"(?i)(product|\bui\b|\bux\b|pmf|roadmap|whitepaper|launch\w*|release\w*|"
+            r"产品|体验|路线图)")),
+        ("跨链桥/wTAO", re.compile(r"(?i)(bridge|wtao|跨链)")),
+    )
+    try:
+        stats = []
+        for name, pat in TOPICS:
+            hit_idx = [i for i, (_r, _t, _a, _c) in enumerate(items)
+                       if pat.search(_c or "") or pat.search(_a or "")]
+            if not hit_idx:
+                continue
+            people = {(items[i][2] or "") for i in hit_idx}
+            times = [str(items[i][1]) for i in hit_idx if items[i][1]]
+            stats.append({
+                "name": name, "n": len(hit_idx), "people": len(people),
+                "first": times[0] if times else "", "last": times[-1] if times else "",
+            })
+        if not stats:
+            return ""
+        stats.sort(key=lambda x: (-x["n"], -x["people"]))
+        stats = stats[:top]
+        # 覆盖率：前几个话题占了多少条消息（>35% 且 >=15 条才算「刷屏级」）
+        total = max(1, len(items))
+        lines = ["【今日讨论热度（按消息条数统计，**大篇幅讨论即重点**，不得因未挂 SN 编号而降权）】"]
+        for s in stats:
+            lines.append("- %s：%d 条消息、%d 人参与、时间 %s~%s"
+                         % (s["name"], s["n"], s["people"], s["first"] or "?", s["last"] or "?"))
+        top1 = stats[0]
+        total_all = max(1, len(items))
+        second_n = stats[1]["n"] if len(stats) > 1 else 0
+        # 判定「主线」用两条口径取其一（v1.30.94）：
+        #   ① 占比 >= 20%：话题少时最可靠；
+        #   ② 领先第二名 >= 1.5 倍且自身 >= 20 条：过滤放宽后消息总数可能上千条，
+        #      此时占比被稀释到个位数（12-30 实测 109/1660 = 6.6%），但 109 条 vs 60 条
+        #      的领先度本身就说明「全群在聊这一件事」。只按占比会漏判真正的主线。
+        is_main = (top1["n"] >= 15 and top1["n"] / total_all >= 0.20) or \
+                  (top1["n"] >= 20 and second_n > 0 and top1["n"] >= second_n * 1.5)
+        if is_main:
+            lines.append("")
+            lines.append("🚨 **【当天主线声明】最高热话题「%s」：%d 条消息、%d 人参与，"
+                         "领先第二热话题（%s，%d 条）%.1f 倍。这就是当天的第一重点。**"
+                         % (top1["name"], top1["n"], top1["people"],
+                            stats[1]["name"] if len(stats) > 1 else "无",
+                            second_n,
+                            (top1["n"] / float(second_n)) if second_n else 0.0))
+            lines.append("对它的硬性写法要求：")
+            lines.append("① 必须作为「🔥 必读重点」的**第一条**，写清「发生了什么 → 关键数字 → "
+                         "谁说的/有几种说法 → 还有什么分歧或未解答」；")
+            lines.append("② **不同口径的数字要并列写出并标明来源**（例如群里有人说 159k、"
+                         "另一份链上表格写 229,157，就写「X 称约 15.9 万 TAO、Y 的链上表列为 229,157」，"
+                         "**绝对不许自己取中间值或折算成一个原文没有的数字**）；")
+            lines.append("③ 不许压缩成「某某称团队会处理」这类没有信息量的话——那样读者读完"
+                         "仍然不知道发生了什么、损失多大；")
+            lines.append("④ 与它相关的子网讨论（owner 责任、相关子网受损、后续赔偿）可另起条目，"
+                         "但**主线本身不能被子网条目替代**。")
+        lines.append("说明：以上是话题热度统计，用于判断「什么值得进必读重点」；"
+                     "它与子网覆盖是两条独立维度——话题没有 SN 编号也照样是重点，"
+                     "不要为了凑子网覆盖而把热门话题拆成子网条目。")
+        return "\n".join(lines)
+    except Exception:
+        return ""
+
+
 def build_text_block(channel_name, day, items, extra_hint_items=None, cfg=None,
                      link_map=None, author_ids=None, watch_authors=None):
     cfg = cfg if cfg is not None else (_CFG or {})
@@ -3754,6 +4091,11 @@ def build_text_block(channel_name, day, items, extra_hint_items=None, cfg=None,
     _hint = subnet_hint_block(items + list(extra_hint_items or []))
     if _hint:
         lines.append(_hint)
+    # v1.30.94：话题热度区块——告诉模型「群今天在为什么吵」，
+    # 避免「重点」只剩「哪些子网被提到了」这一个维度。
+    _heat = _topic_heat_block(items)
+    if _heat:
+        lines.append(_heat)
     prev_t = None
     for i, (react, t, author, c) in enumerate(items, 1):
         c1 = c.replace("\n", " ").strip()
@@ -4212,6 +4554,98 @@ def _semantic_bare_subnets(cfg, items, tag=""):
     return {n: [cand[n]] for n in picked}
 
 
+def _detect_shared_source(miss, mentions):
+    """找出「多个缺失子网来自同一条原文」的情况，生成提示词（v1.30.94）。
+
+    事故背景：12-30 群里 fivebytes 发了一张 15 行的 owner-side dumps 表，
+    表里 7 个子网都没进日报。补写环节按「每个子网一条」硬性要求生成，
+    于是得到 7 条一模一样的「fivebytes 将 SNxx 列入其…链上数据表」，
+    占掉约 300 字，而表末真正的干货（38.4k TAO 退出、229,157 TAO 被抽干）
+    一个字都没进来。
+
+    做法：把每个缺失子网的候选原文按规范化文本分组，同组 ≥2 个子网即视为「同源」，
+    生成一段明确提示交给模型合并。这只是**提示**（不改判定），合并不合并由模型决定，
+    但代码里后面还有 `_merge_similar_patch_lines()` 做确定性兜底。
+    """
+    from collections import defaultdict
+    groups = defaultdict(list)
+    for n in miss:
+        for author, body in (mentions.get(n) or [])[:3]:
+            key = re.sub(r"\s+", " ", re.sub(r"(?i)\bSN\s?\d{1,3}\b|\b\d{1,3}\b", "#", body or ""))[:120]
+            if key:
+                groups[key].append(n)
+    shared = [sorted(set(v)) for v in groups.values() if len(set(v)) >= 2]
+    if not shared:
+        return ""
+    parts = ["\n【同源提示】以下子网来自**同一份原文/同一张表**，必须合并成一条，不要逐条重复："]
+    for g in sorted(shared, key=lambda x: -len(x))[:5]:
+        parts.append("- " + "、".join("SN%d" % n for n in g) + "（同一条原文覆盖）")
+    return "\n".join(parts) + "\n"
+
+
+def _merge_similar_patch_lines(patch_lines, log=None):
+    """确定性兜底：把补写结果里「去掉编号后几乎一样」的条目合并成一条（v1.30.94）。
+
+    为什么必须有代码兜底：提示词要求「同源就合并」，但模型经常照旧逐条输出
+    （12-30 实测就是这么产生 7 条复读的）。这里用「去编号归一化后前 N 字相同」
+    判定同构，把编号并到一条里，正文只保留一份。
+
+    保守原则：**只合并编号行，不改写正文措辞**；合并后编号用 `/` 连接，
+    正文取最长的那条（信息量最大），其余丢弃。这样即使误合并，读者仍能看到全部编号，
+    不会丢覆盖。
+    """
+    log = log or (lambda s: None)
+    try:
+        groups, order = {}, []
+        for ln in patch_lines:
+            norm = re.sub(r"(?i)\bSN\s?#?\s*\d{1,3}\b", "", ln)
+            norm = re.sub(r"[\d,，、/\s]+", "", norm)[:60]
+            if not norm:
+                order.append((ln, ln))
+                continue
+            if norm not in groups:
+                groups[norm] = []
+                order.append((norm, ln))
+            groups[norm].append(ln)
+        out = []
+        for key, first in order:
+            if key == first:                     # 无法归一的条目原样保留
+                out.append(first)
+                continue
+            grp = groups.get(key) or [first]
+            if len(grp) <= 1:
+                out.append(grp[0])
+                continue
+            nums = []
+            for g in grp:
+                for m in re.finditer(r"(?i)\bSN\s?#?\s*(\d{1,3})\b", g):
+                    v = int(m.group(1))
+                    if v not in nums:
+                        nums.append(v)
+            body = max(grp, key=lambda x: _nchars(x))
+            if nums:
+                # 把所有编号并进同一条的**前缀**，并统一写成 `SN35/49/76` 这种形式；
+                # 正文里残留的裸编号（原句「将 SN101 列入…」那种）统一去掉，
+                # 否则会出现「**SN35/49/76/92/101**：…将 SN101 列入…」这种自相矛盾的句子。
+                tag_new = "**SN%s**" % "/".join(str(n) for n in nums)
+                body2 = re.sub(r"(?i)\*\*SN\s?#?\s*\d{1,3}(\s*/\s*\d{1,3})*\*\*", tag_new, body, count=1)
+                if body2 == body:      # 没匹配到前缀样式，退到只替换第一个编号
+                    body2 = re.sub(r"(?i)\bSN\s?#?\s*\d{1,3}\b", "该子网", body, count=1)
+                # 正文里再出现的裸编号（不在前缀里的）统一改成「这几个子网」
+                head, sep, tail = body2.partition("：")
+                tail = re.sub(r"(?i)\bSN\s?#?\s*\d{1,3}\b", "该子网", tail)
+                tail = re.sub(r"\s{2,}", " ", tail)
+                body = head + sep + tail
+            out.append(body)
+        n_merged = len(patch_lines) - len(out)
+        if n_merged > 0:
+            log("子网补写同构合并：%d → %d 条（去掉编号后文本相同的邻条并成一条）"
+                % (len(patch_lines), len(out)))
+        return out
+    except Exception:
+        return patch_lines
+
+
 def _ensure_subnets_covered(cfg, text_block, digest, mentions, tag="", items=None):
     """校验日报是否覆盖了当日被明确提到的子网；缺失的用严格指令补写「谁对哪个子网什么观点」。
 
@@ -4237,15 +4671,29 @@ def _ensure_subnets_covered(cfg, text_block, digest, mentions, tag="", items=Non
     for n in miss:
         for author, body in mentions[n][:3]:      # 每个子网最多给 3 条原文，控制成本
             lines.append("- [SN%d] <%s> %s" % (n, author, body))
+    # v1.30.94：把「同源原文」显式标出来，从源头阻止逐行拆表。
+    # 事故（12-30）：fivebytes 发了一张 15 行的 owner-side dumps 表，表里 7 个子网
+    # 都没进日报，补写环节就把「表格每一行」当成「每个子网各有一条独立消息」，
+    # 生成 7 条一模一样的「fivebytes 将 SNxx 列入其…链上数据表」。占掉约 300 字，
+    # 而那张表末尾真正的干货（Covenant 退出 38.4k TAO、漏洞抽干 229,157 TAO）
+    # 一个字都没进来。根因是补写指令把「子网覆盖」当成了必须逐条填满的清单。
+    _same_src = _detect_shared_source(miss, mentions)
     patch_prompt = (
         "你在补写一份当天聊天日报。以下子网当天在群里被明确提到，但当前日报**完全没有体现**。\n"
-        "请为**每一个**缺失的子网补一条要点，格式：`- 📌 **SN编号**：<谁>对<该子网>表达了什么观点/提到什么事实>`。\n"
-        "硬性要求：① 每个缺失子网一条，一个都不能漏；② 必须写清发言人和该子网，观点按原文、不得脑补；"
+        "请补写要点，格式：`- 📌 **SN编号**：<谁>对<该子网>表达了什么观点/提到什么事实>`。\n"
+        "硬性要求：\n"
+        "① **优先写观点与事实，不要为了覆盖而凑数**。如果两个以上子网来自**同一份清单/表格/排行**"
+        "（下面会明确标出「同源」），**必须合并成一条**，写成"
+        "`- 📌 **SN35/49/76/92**：fivebytes 的 owner-side dumps 表把这几家列为…（表里的实际口径与关键数字）`，"
+        "**严禁一行一个子网地重复同一句话**——那是零信息复读。\n"
+        "② 必须写清发言人和该子网，观点按原文、不得脑补。\n"
         "③ 原文只是随口一句也要如实写出那句话本身（如「某某提到 SN2」），**禁止写「未展开说明具体含义」"
-        "「原文未说明」「不展开」这类空转元说明——那等于什么都没说，是废话**；"
-        "若原文实在无法提炼出任何观点或事实，该子网就不输出条目（宁缺勿凑）；"
-        "④ 只输出补写的条目（以 - 开头），不要标题、不要解释、不要重复日报里已有的子网。"
-        "\n——缺失子网的当日原文——\n%s\n——原文结束——\n" % "\n".join(lines)
+        "「原文未说明」「不展开」这类空转元说明——那等于什么都没说，是废话**。\n"
+        "④ 若某子网原文实在无法提炼出任何观点或事实（比如只是被顺带列在表格里、"
+        "且同表其他子网已合并写过），**该子网就不单独输出条目**（宁缺勿凑，合并条里带上编号即可）。\n"
+        "⑤ 只输出补写的条目（以 - 开头），不要标题、不要解释、不要重复日报里已有的子网。\n"
+        "\n——缺失子网的当日原文——\n%s\n——原文结束——\n%s"
+        % ("\n".join(lines), _same_src)
     )
     try:
         patch = call_llm(cfg, text_block, system_prompt=patch_prompt, tries=2).strip()
@@ -4261,6 +4709,9 @@ def _ensure_subnets_covered(cfg, text_block, digest, mentions, tag="", items=Non
         r"玩笑话题|玩笑中|生活琐事|闲聊中|调侃中|话题中称")
     patch_lines = [ln.strip() for ln in patch.split("\n")
                    if ln.strip().startswith("-") and not _META_NOISE.search(ln)]
+    # v1.30.94：确定性兜底——模型常不听话照旧逐条输出，这里把「去掉编号后文本相同」
+    # 的条并成一条。12-30 的 7 条「fivebytes 将 SNxx 列入…表」就是这么做出来的。
+    patch_lines = _merge_similar_patch_lines(patch_lines, log=lambda m: log(tag + m))
     patch_text = "\n".join(patch_lines)
     still = missing_subnets(patch_text, {n: mentions[n] for n in miss})
     if still:
@@ -4283,6 +4734,212 @@ def _ensure_subnets_covered(cfg, text_block, digest, mentions, tag="", items=Non
         dlines.insert(ins + j, ln)
     log("%s子网覆盖补写完成：补入 %d 条" % (tag, len(patch_lines)))
     return "\n".join(dlines), True
+
+
+def _audit_fabricated_numbers(digest, items, tag=""):
+    """查出成稿里「原文根本没有」的大额数字——编数比漏数严重得多（v1.30.94）。
+
+    事故背景（12-30 重生成）：原文出现了三个不同口径的损失数字
+    ——`~220,000 Tao stolen?`（带问号的猜测）、`151,000 TAO being stolen`
+    （某人的说法）、表格 `229,157 TAO drained`（链上口径）。
+    模型既没选其中一个，也没并列三个口径，而是**写出了一个原文不存在的
+    「约 159,000 TAO」**——把 151,000 和 220,000 平均了一下。
+
+    这种错误最危险：形态上像精确数据、读者会直接采信，但链上查不到。
+    用户定的规则是「事实优先、不编造、区分事实与推测」，所以这里必须硬拦。
+
+    做法：抽出成稿里所有 >=1万 的数字，逐个回原文查（允许千分位/空格差异），
+    查不到就返回清单；调用方据此在日志里明确告警。
+    只告警不自动删——因为也可能是「多个口径相加/相减」得出的正确汇总值，
+    由人判断；但绝不允许它静默通过。
+    """
+    try:
+        if not digest or not items:
+            return []
+        src = " ".join((c or "") for _r, _t, _a, c in items)
+        src_flat = re.sub(r"[,\s，]", "", src)
+        # 推文热度（浏览/评论/赞/转发）不是业务数字。这类数字来自 link_map 的推文解读，
+        # 不在 items 原文里，直接比对会把「浏览 55992」误判成「编造数字」——
+        # 12-31 实测 55992/27258 全被误报。做法：成稿里处在热度标签相邻位置的数字跳过。
+        _heat_spans = []
+        for m in re.finditer(r"(?:浏览|评论|赞|转发|引用|收藏)\s*[:：]?\s*(\d{1,3}(?:,\d{3})+|\d{3,})", digest):
+            _heat_spans.append((m.start(1), m.end(1)))
+        # 把原文里的 k/K 简写展开成完整数字（159k → 159000、7.4M → 7400000）。
+        # 群里极常用 `159k tao lost`、`500k alfa` 这种写法，不展开就会把
+        # 正确的引用误判成「编造数字」——12-31 实测 100,000/500,000/135,000
+        # 全被误报，原因就是原文写的是 100k / 500k / 135K。
+        def _expand_abbrev(t):
+            def rep(m):
+                try:
+                    v = float(m.group(1))
+                except (TypeError, ValueError):
+                    return m.group(0)
+                mult = 1000 if (m.group(2) or "").lower() == "k" else 1000000
+                return " %d " % int(v * mult)
+            return re.sub(r"(?<![\w.])(\d+(?:\.\d+)?)\s*([kKmM])(?![a-zA-Z])", rep, t)
+        src_flat_abbr = re.sub(r"[,\s，]", "", _expand_abbrev(src))
+        bad = []
+        for m in re.finditer(r"(\d{1,3}(?:,\d{3})+|\d{4,})", digest):
+            raw = m.group(1)
+            # 热度数字（浏览/评论/赞/转发后面那个数）直接跳过
+            if any(s <= m.start() < e for s, e in _heat_spans):
+                continue
+            num = int(raw.replace(",", ""))
+            if num < 10000 or num >= 10 ** 13:
+                continue
+            if 7_000_000 <= num <= 12_000_000:      # 区块高度
+                continue
+            if str(num) in src_flat or str(num) in src_flat_abbr:
+                continue
+            # 「万/亿」折算只在**原文确实用了万/亿单位**时才允许放行。
+            # 第一版无条件按 num/10000 去找子串，结果 159,000 → 15.9 凑巧命中
+            # 原文别处的 "151" 之类片段，把真正的编造数字放过去了（12-31 实测）。
+            ok = False
+            for unit, div in (("万", 10000.0), ("亿", 100000000.0)):
+                if unit not in src:
+                    continue
+                f = num / div
+                if ("%.2f%s" % (f, unit)) in src or ("%.1f%s" % (f, unit)) in src \
+                        or ("%.0f%s" % (f, unit)) in src:
+                    ok = True
+                    break
+            if not ok:
+                bad.append((num, raw))
+        if not bad:
+            return []
+        log("%s🚨 疑似编造数字：成稿出现原文没有的大额数字 %s"
+            % (tag, "、".join("{:,}".format(n) for n, _r in bad[:6])))
+        return [n for n, _r in bad]
+    except Exception:
+        return []
+
+
+def _fix_fabricated_numbers(cfg, digest, items, tag=""):
+    """把成稿里「原文没有的大额数字」修掉（v1.30.94）。
+
+    为什么必须自动修、不能只告警：用户规则第一条是「事实优先、不编造」。
+    12-31 实测成稿出现「BSCN 报道 195,014 TAO」——而原文只有一条 BSCNews 的
+    推文链接，根本没有任何 195,014 这个数。这种错误形态上像精确数据，
+    读者会直接采信，比漏报严重得多，不能靠人工事后再发现。
+
+    策略分两级，优先用不花钱的：
+      ① 如果这个数字其实是**推文热度**（浏览/赞/转发）被误搬进正文 → 直接剥掉；
+      ② 否则让模型做一次**只改数字、不改事实**的定向修正，把查无实据的数字
+         替换成原文实际出现的口径，或删掉该数字。
+    失败一律回退原稿（宁可留着告警日志，也不能把正文改坏）。
+    """
+    bad = _audit_fabricated_numbers(digest, items, tag=tag)
+    if not bad:
+        return digest, []
+    try:
+        src = "\n".join((c or "")[:400] for _r, _t, _a, c in items)
+        fix_prompt = (
+            "你在做一次**只改数字**的定点修正。下面这份日报里有几个数字在原始聊天记录中查无实据"
+            "（它们可能是模型把浏览数/推文ID搬到正文，或者自己折算出来的）。\n"
+            "需要修正的数字：%s\n"
+            "硬性要求：\n"
+            "① **只动这些数字所在的那一处表述**，其余文字一字不改，不要重写、不要增删条目；\n"
+            "② 修正方式优先级：删掉这个数字（以及它连带的无据表述）> 换成原始记录里真实出现过的口径"
+            "（并在前面写清是谁说的）；\n"
+            "③ **绝对不许编一个新数字来替换**；宁可删掉也不许猜；\n"
+            "④ 输出修正后的**完整日报**（不要只输出改动片段，不要输出解释）。\n"
+            "——原始聊天记录（节选）——\n%s\n——记录结束——\n"
+            % ("、".join("{:,}".format(n) for n in bad[:8]), src[:12000])
+        )
+        fixed = sanitize_digest(call_llm(cfg, digest, system_prompt=fix_prompt, tries=1) or "")
+        if not fixed or not _looks_like_daily_body(fixed):
+            log("%s数字修正稿未过正文闸门，保留原稿（仅日志告警）" % tag)
+            return digest, bad
+        # 修正稿不能再缩水太多，也不能冒出新的无据数字
+        if _nchars(fixed) < _nchars(digest) * 0.85:
+            log("%s数字修正稿缩水过多（%d → %d），保留原稿" % (tag, _nchars(digest), _nchars(fixed)))
+            return digest, bad
+        left = _audit_fabricated_numbers(fixed, items, tag="")
+        if len(left) < len(bad):
+            log("%s✅ 数字修正：无据数字 %d → %d 个（%s）"
+                % (tag, len(bad), len(left),
+                   "、".join("{:,}".format(n) for n in bad) if not left
+                   else "仍剩 " + "、".join("{:,}".format(n) for n in left[:4])))
+            return fixed, left
+        log("%s数字修正无效（仍是 %d 个无据数字），保留原稿" % (tag, len(left)))
+        return digest, bad
+    except Exception as e:
+        log("%s数字修正失败（保留原稿）：%s" % (tag, e))
+        return digest, bad
+
+
+def _audit_key_numbers(digest, items, tag=""):
+    """核对「当天最硬的大额数字」有没有进日报，缺失就告警（v1.30.94）。
+
+    事故背景（12-30）：fivebytes 那张表末尾明写
+    `Exploit: Dec 30 PQ hack, 229,157 TAO drained, ~91k recovered`，
+    当天 131 条消息都在讨论这件事，结果日报里 `229,157`、`91k` 一次都没出现。
+    数字是整个事件最不可替代的部分——少一个子网名还能靠读者自己查，
+    少掉损失量级，整篇报告的判断都会失真。
+
+    做法：从原始消息里抽「大额数字」（TAO 数量 ≥1万、美元金额 ≥100万、带千分位的 4 位以上数字），
+    逐个检查是否出现在成稿里（允许千分位/空格/万·亿折算的口径差异）。
+    只告警、不改稿、不阻断推送——因为数字可能确实不是当天重点，
+    由人决定要不要 /retry。这样至少「静默丢失」变成「日志可见」。
+    """
+    try:
+        if not digest or not items:
+            return []
+        # 收集原始消息里的候选大额数字（不看成稿，先看原文说了什么）
+        cand = {}
+        for _r, _t, _a, c in items:
+            body = c or ""
+            # 先剥掉所有 URL 与 Discord ID / 推文 ID——那串 19 位数字会被误当成「大额数字」，
+            # 第一版就是这么把 82 条推文 ID 全报成「未覆盖的关键数字」的（纯噪声告警）。
+            body = re.sub(r"https?://\S+", " ", body)
+            body = re.sub(r"<[@#!&]?\d{5,}>", " ", body)
+            for m in re.finditer(r"(\d{1,3}(?:,\d{3})+|\d{4,})(?:\s*(?:TAO|tao|α|alpha))?", body):
+                raw = m.group(1)
+                num = int(raw.replace(",", ""))
+                # 业务量级上限：Bittensor 单笔/单日相关数字不会到万亿级，
+                # 超过 1e13 的几乎都是 ID/哈希片段（推文 ID 约 1e18），直接跳过。
+                if num >= 10 ** 13:
+                    continue
+                # 区块高度（当前主网约 9.8e6，长期在 7e6~1.2e7 区间）不是「业务数字」，
+                # 报它没有意义——第一版把十几个 9,833,xxx 块高全列为「未覆盖」，
+                # 会把真正该看的 229,157 淹没在噪声里。
+                if 7_000_000 <= num <= 12_000_000:
+                    continue
+                # 只要「大额」：>=1万；或带千分位且 >=1000（如 7,871 / 229,157）
+                if num < 10000 and ("," not in raw or num < 1000):
+                    continue
+                if num in cand:
+                    continue
+                cand[num] = raw
+        if not cand:
+            return []
+        # 成稿里出现过就算覆盖（兼容千分位与「万/亿」折算）
+        flat = re.sub(r"[,\s，]", "", digest)
+        missing = []
+        for num, raw in cand.items():
+            if str(num) in flat:
+                continue
+            # 折算口径：22.92 万 / 1.72 亿
+            if num >= 10000:
+                wan = num / 10000.0
+                for pat in ("%.2f万" % wan, "%.1f万" % wan, "%.0f万" % wan):
+                    if pat in digest:
+                        break
+                else:
+                    missing.append((num, raw))
+            else:
+                missing.append((num, raw))
+        if not missing:
+            return []
+        missing.sort(key=lambda x: -x[0])
+        top = missing[:8]
+        log("%s⚠️ 大额数字核对：原文有 %d 个关键数字未在成稿出现，例如 %s"
+            % (tag, len(missing),
+               "、".join("%s(%s)" % (fmt, raw) for fmt, raw in
+                        [("{:,}".format(n), r) for n, r in top])))
+        return [n for n, _r in missing]
+    except Exception:
+        return []
 
 
 def generate_digest(cfg_i, text_block, system_prompt, items, tag=""):
@@ -4340,6 +4997,11 @@ def generate_digest(cfg_i, text_block, system_prompt, items, tag=""):
             log("%s子网补写后收尾裁剪会破坏正文结构（%d 字），保留完整稿"
                 % (tag, len(re.sub(r"\s", "", _trimmed or ""))))
     digest = finalize_daily_digest(digest, log=globals().get("log", print))
+    # v1.30.94：数字闸门——先**自动修**掉「原文没有的大额数字」（编造），再核对漏报。
+    # 编造必须修掉而不只是告警：用户规则第一条是「事实优先、不编造」，
+    # 「BSCN 报道 195,014 TAO」这种查无实据的数字形态上像精确数据、读者会直接采信。
+    digest, _left = _fix_fabricated_numbers(cfg_i, digest, items, tag=tag)
+    _audit_key_numbers(digest, items, tag=tag)
     n = len(re.sub(r"\s", "", digest or ""))
     _lim = digest_limit(cfg_i)
     if n > _lim:
@@ -5446,6 +6108,19 @@ def run_one_day(cfg, after_dt, before_dt):
     else:
         items = merge_substantive(sources, exclude_ids=exclude_ids)
         log("过滤后保留实质消息 %d 条（%s，%s）" % (len(items), day_str, mode_label))
+
+    # v1.30.94：把当日信息量告诉 digest_limit()，让字数上限随信息量动态放宽。
+    # 不这么做的话，放宽过滤后初稿 4700 字仍会被压回 1582 字，
+    # 砍掉的正是主线细节（损失口径、责任归属、分歧），等于放宽过滤白改。
+    try:
+        cfg["_day_item_count"] = len(items)
+        _lim_preview = digest_limit(cfg)
+        if _lim_preview > int(cfg.get("digest_max_chars", 1600) or 1600):
+            log("当日信息量 %d 条，字数上限临时放宽到 %d 字（基线 %s，封顶 %s）"
+                % (len(items), _lim_preview,
+                   cfg.get("digest_max_chars", 1600), cfg.get("digest_hard_max_chars", 2600)))
+    except Exception:
+        pass
 
     # 2) 总结（对比模式下：每个模型各出一版，后面分别推送）
     text_block = ""

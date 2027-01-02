@@ -1747,18 +1747,38 @@ def _x_candidates(meta, site_html=""):
                 if hd and hd not in cands:
                     cands.append(hd)
     if base and re.fullmatch(r"[A-Za-z0-9_]{3,20}", base):
-        cands += [base, base + "_ai", base + "ai"]
+        # 账号名变体：子网名形态千变万化，硬猜往往差一个后缀。实测
+        # SN71「Leadpoet」真官推是 @leadpoetlabs，而这里只猜了 leadpoet/_ai/ai
+        # 三个，靠后面的搜索才捡回来；多给几个组织后缀，命中率明显更高。
+        cands += [base + suf for suf in
+                  ("", "_ai", "ai", "labs", "_labs", "hq", "_hq", "official")]
     gh = meta.get("github") or ""
     mg = re.search(r"github\.com/([A-Za-z0-9_.\-]+)/", gh)
     if mg and mg.group(1).lower() not in ("bittensor", "opentensor", "orgs"):
         low.append(mg.group(1))
-    return list(dict.fromkeys(cands))[:6], list(dict.fromkeys(low))[:2]
+    return list(dict.fromkeys(cands))[:8], list(dict.fromkeys(low))[:2]
 
 
 # 判断一个 X 号是否真的与本子网相关（避免把开发者个人碎碎念当官方表态）
 X_TOPIC = re.compile(
     r"(?i)(bittensor|subnet|netuid|\btao\b|dtao|validator|miner|\bSN\s?\d|alpha|emission|"
     r"inference|mining|neuron)")
+
+# X 账号探测的总时长预算（秒）。候选是串行探测、单个失败要 12~24 秒，
+# 不设上限时 8 个候选能吃掉 4 分钟，且密集请求本身会招来限流。
+_X_PROBE_BUDGET = 75
+
+# 传输层失败的指纹：这些是「这次没拿到」，不是「账号不存在」。
+# 混为一谈的后果：2027-01-02 SN71 报告把代理超时写成「三个候选都不可达」，
+# 于是 @leadpoetlabs 的真实官宣被判定为「官推不存在」而漏掉。
+_X_NET_ERR_RE = re.compile(
+    r"timed?\s*out|timeout|ssl|eof|connection|reset|refused|unreachable|"
+    r"temporar|502|503|504|429|too many requests|proxy", re.I)
+
+
+def _x_net_err(err):
+    """判断探测失败是否属于「网络/限流」而非「账号不存在」。"""
+    return bool(_X_NET_ERR_RE.search(err or ""))
 
 
 def _x_post_from_fx(it):
@@ -1786,7 +1806,7 @@ def _x_post_from_fx(it):
             "lang": it.get("lang") or ""}
 
 
-def x_user_posts(handle, pages=2, log=None, want_profile=True):
+def x_user_posts(handle, pages=2, log=None, want_profile=True, prof=None):
     """取某账号最近贴文（fxtwitter，可按 bottom 游标翻页）。
     返回 (profile_dict, [post...])；账号不存在/取不到时 profile 为 None。
 
@@ -1795,21 +1815,28 @@ def x_user_posts(handle, pages=2, log=None, want_profile=True):
     记「无公开贴文」并把整条 X 源判成失败，用户于是看到「官推找不到」。
     现在零贴文时补读 /2/profile/{h} 拿真实资料，让报告能写「账号已核实、
     累计 0 条贴文」而不是「链接不可访问」。
+
+    prof：调用方已经查过的账号资料，传进来就不再重复请求（src_x 会在探测
+    候选前先查一次，用来区分「账号不存在」和「账号存在但没内容」）。
     """
     hd = _x_clean_handle(handle)
     if not hd:
         return None, []
-    prof0 = None
-    if want_profile:
+    prof0 = prof
+    if prof0 is None and want_profile:
         prof0 = x_profile(hd)
+    if prof0 is not None and int(prof0.get("statuses") or 0) == 0:
         # 账号明确 0 条公开贴文时，时间线端点注定返回空数组，而它实测要
         # 14~28 秒才回（2026-11-11 ms_computer）。先问资料就能 1 秒结束。
-        if prof0 and int(prof0.get("statuses") or 0) == 0:
-            if log:
-                log("    X @%s：账号累计 0 条公开贴文，跳过时间线" % hd)
-            return prof0, []
+        if log:
+            log("    X @%s：账号累计 0 条公开贴文，跳过时间线" % hd)
+        return prof0, []
     ok, d = _fx_json(FX_PROFILE % hd, timeout=18, tries=2)
-    if not ok or not isinstance(d, dict):
+    # 时间线端点失败必须单独标记：否则「没抓到」会被下游写成「账号没有公开贴文」，
+    # 那是个**虚假事实**（2027-01-02 SN71：@leadpoetlabs 累计 1573 条贴文，
+    # 时间线超时后报告写成「账号已核实、无公开贴文」，等于告诉用户官推啥也没发）。
+    _timeline_failed = not ok or not isinstance(d, dict)
+    if _timeline_failed:
         d = {}
     prof = None
     posts = []
@@ -1830,6 +1857,11 @@ def x_user_posts(handle, pages=2, log=None, want_profile=True):
         prof = prof0 or (x_profile(hd) if want_profile else None)
     if prof is None:
         return None, []
+    if _timeline_failed and not posts:
+        # 账号存在（profile 拿到了）但时间线这次没取到 —— 打标记交给上层
+        # 决定是重试还是如实写「未获取」，绝不当成「无贴文」。
+        prof = dict(prof)
+        prof["timeline_failed"] = True
     cur = (d.get("cursor") or {}).get("bottom")
     for _ in range(max(0, pages - 1)):
         if not cur:
@@ -2001,15 +2033,24 @@ def x_official_from_archive(arc):
 
 
 def x_profile(handle, timeout=12):
-    """读 X 账号资料（不依赖时间线）。
+    """读 X 账号资料（不依赖时间线）。返回 profile 或 None（丢掉了失败原因）。"""
+    return x_profile_verbose(handle, timeout=timeout)[0]
+
+
+def x_profile_verbose(handle, timeout=12):
+    """同 x_profile，但同时返回失败原因，用于区分「网络抖动」与「账号不存在」。
 
     fxtwitter 的 /2/profile/{h} 返回 name/bio/followers/statuses/joined/website，
     即使账号一条贴文都没发也能拿到 —— 这才是判断「官推到底存不存在」的依据。
     兜底读 x.com 主页的 og/twitter meta（登录墙不影响 meta）。
+
+    返回 (profile|None, err)。err 为空表示成功；404 类才代表账号不存在，
+    `timed out` / `SSL` / `reset` 这类是传输层问题，重试可能就拿到了 ——
+    调用方必须分开处理，否则会把「代理抖了一下」写成「官推不存在」。
     """
     hd = _x_clean_handle(handle)
     if not hd:
-        return None
+        return None, "空账号名"
     ok, d = _fx_json(FX_USER % hd, timeout=timeout, tries=2)
     if ok and isinstance(d, dict) and isinstance(d.get("user"), dict):
         u = d["user"]
@@ -2024,9 +2065,9 @@ def x_profile(handle, timeout=12):
                 "website": web.get("display_url") or web.get("url") or "",
                 "avatar": u.get("avatar_url") or "", "protected": bool(u.get("protected")),
                 "verified": bool(ver.get("verified")),
-                "url": u.get("url") or ("https://x.com/" + hd), "via": "fxtwitter"}
-    ok, h = fetch("https://x.com/" + hd, timeout=timeout, retries=1)
-    if ok and h:
+                "url": u.get("url") or ("https://x.com/" + hd), "via": "fxtwitter"}, ""
+    ok2, h = fetch("https://x.com/" + hd, timeout=timeout, retries=1)
+    if ok2 and h:
         t = re.search(r'<meta[^>]+(?:property|name)="(?:og:title|twitter:title)"[^>]+content="([^"]*)"', h, re.I)
         b = re.search(r'<meta[^>]+(?:property|name)="(?:og:description|twitter:description|description)"[^>]+content="([^"]*)"', h, re.I)
         if t or b:
@@ -2034,8 +2075,9 @@ def x_profile(handle, timeout=12):
                     "bio": html.unescape(b.group(1)) if b else "",
                     "followers": 0, "following": 0, "statuses": -1,
                     "joined": "", "website": "", "avatar": "", "protected": False,
-                    "verified": False, "url": "https://x.com/" + hd, "via": "x.com meta"}
-    return None
+                    "verified": False, "url": "https://x.com/" + hd, "via": "x.com meta"}, ""
+    # 两条通道都失败：把 fxtwitter 的原始错误带出去，交给调用方判断性质
+    return None, str(d if isinstance(d, str) else "")[:120] or "不可达"
 
 
 # Bittensor 生态圈的几个「广播站」账号：它们发的是全生态资讯，
@@ -2141,37 +2183,120 @@ def src_x(meta, site_html="", extra_links=None, days=14, log=None,
     all_posts, official = [], None
     # 用户指定 / 官网挂出的 X 号优先试：命中就不用再看后面的候选（实测每次翻页
     # 约 4 秒，逐个试完 5-6 个候选要 50 秒以上，投研整体会超时）。
-    pri = sorted(hi, key=lambda h: 0 if h.lower() in authority else 1)
-    for h in pri + [x for x in lo if x]:
+    #
+    # 排序必须按「名字像不像」而不是「谁先被搜出来」，否则探测预算会被一堆
+    # 无关号吃光。2027-01-02 SN71 实测：候选顺序是 Leadpoet → Leadpoet_ai →
+    # … → Leadpoetlabs，前两个都是真 404（各耗 18 秒），75 秒预算用尽时
+    # 真正存在的 @leadpoetlabs 还没轮到，整条 X 源报失败。
+    # 打分：用户/官网/档案 > 名字含子网名（越短越接近越好）> 其它。
+    def _h_rank(h):
+        hl = h.lower()
+        if hl in authority:
+            return (0, 0)
+        if base and base in hl:
+            # 名字完全等于子网名 → 其次；带后缀的按长度，短的更可能是本尊
+            return (1, 0 if hl == base else len(hl))
+        return (2, len(hl))
+    pri = sorted(hi, key=_h_rank)
+    # 探测预算：候选逐个串行、每个失败要 12~24 秒，8 个候选能吃掉 4 分钟，
+    # 而且**连打十几次本身就会触发 fxtwitter/代理侧限流**（2027-01-02 实测：
+    # 前几个候选之后，本来 4.6 秒就能拿到的 @leadpoetlabs 也开始超时，
+    # 日志里全被写成「账号不存在」——这是误判，会让人以为官推真的没有）。
+    # 所以：① 先并发把「账号是否存在」一次问清（I/O 无依赖，串行纯浪费）；
+    #       ② 只对存在的账号串行取时间线；③ 传输层失败与「不存在」严格分开。
+    _probe_deadline = time.time() + _X_PROBE_BUDGET
+    _probe_list = [h for h in (pri + [x for x in lo if x]) if h]
+    _prof_map = {}
+    if _probe_list:
+        import concurrent.futures as _cf
+        _pool = _cf.ThreadPoolExecutor(max_workers=min(5, len(_probe_list)))
+        _futs = {_pool.submit(x_profile_verbose, h): h for h in _probe_list}
+        try:
+            for _f in _cf.as_completed(list(_futs), timeout=_X_PROBE_BUDGET):
+                _h = _futs[_f]
+                try:
+                    _prof_map[_h] = _f.result()
+                except Exception as _e:
+                    _prof_map[_h] = (None, str(_e)[:80])
+        except _cf.TimeoutError:
+            if log:
+                log("    X 账号探测到 %ds 上限，未返回的候选按失败处理" % _X_PROBE_BUDGET)
+        for _h in _probe_list:
+            _prof_map.setdefault(_h, (None, "探测超时"))
+        _pool.shutdown(wait=False)
+        _alive = [h for h in _probe_list if (_prof_map.get(h) or (None,))[0]]
+        if log:
+            log("    X 账号探测：%d 个候选并发查询，%d 个存在（%s）"
+                % (len(_probe_list), len(_alive),
+                   "、".join("@" + h for h in _alive[:5]) or "无"))
+    _net_fail = 0
+    for h in _probe_list:
         trusted = h not in lo
+        is_site = h.lower() in site_handles
+        is_user = h.lower() in user_handles
+        _auth_h = is_site or is_user
+        if time.time() > _probe_deadline:
+            tried.append("%s:探测超时预算用尽" % h)
+            if log:
+                log("    X 探测预算用尽（%ds），剩余候选 %s 不再尝试"
+                    % (_X_PROBE_BUDGET, h))
+            break
+        # 账号存在性用上面并发探测的结果（profile 端点 ~1 秒；时间线端点 15~25 秒
+        # 且不好判断「不存在」）。存在但时间窗内没贴文时，问题在「没内容」不在
+        # 「不可达」，必须区分开；确实不存在就直接跳过，不再白耗 20 多秒。
+        prof0, _perr = _prof_map.get(h) or (None, "未探测")
+        if not prof0:
+            # 传输层失败（超时/SSL EOF/连接重置）≠ 账号不存在。前者重试还能拿到，
+            # 后者才是真的没有。混为一谈会让报告和日志一起说谎。
+            if _x_net_err(_perr):
+                _net_fail += 1
+                tried.append("%s:网络失败(%s)" % (h, _perr[:24]))
+                if log:
+                    log("    X @%s：网络失败（%s），不是账号不存在" % (h, _perr[:40]))
+            else:
+                tried.append("%s:不可达" % h)
+                if log:
+                    log("    X @%s：账号不存在/资料不可达，跳过时间线" % h)
+            continue
+        _net_fail = 0
         prof, posts = x_user_posts(h, pages=2, log=log,
-                                   want_profile=(h.lower() in authority))
+                                   want_profile=False, prof=prof0)
         if not prof:
             tried.append("%s:不可达" % h)
             continue
-        is_site = h.lower() in site_handles
-        is_user = h.lower() in user_handles
         if not posts:
-            # 账号真实存在但没有公开贴文 = 已核实的事实，不是「抓不到」。
-            # 用户/官网指定的账号直接认定为官方，并停止再猜别的号。
+            # 账号存在但这次没拿到贴文 —— 先分清两种完全不同的情况：
+            # ① 账号真的一条都没发（statuses==0）= 已核实的事实；
+            # ② 时间线端点超时/限流（prof.timeline_failed）= **没抓到**，
+            #    绝不能写成「无公开贴文」，否则报告会撒一个很具体的谎。
+            _st = int(prof.get("statuses") or 0)
+            _tl_failed = bool(prof.get("timeline_failed")) or _st > 0
             if trusted and (is_site or is_user or (base and base in h.lower())):
-                st = int(prof.get("statuses") or 0)
-                rec = {"src": "X", "ok": True, "handle": prof.get("handle") or h,
-                       "bio": prof.get("bio") or "", "nposts": "0", "posts": [],
-                       "items": [], "recent": [], "linked": [], "links": [],
+                rec = {"src": "X", "ok": not _tl_failed,
+                       "handle": prof.get("handle") or h,
+                       "bio": prof.get("bio") or "",
+                       "nposts": ("%d" % _st) if _st > 0 else "0",
+                       "posts": [], "items": [], "recent": [], "linked": [], "links": [],
                        "level": "official", "topic_hits": 0, "via": "fxtwitter",
                        "note": ("用户直接提供的官方账号链接" if is_user else
                                 "官网挂出的 X 账号" if is_site else
                                 "账号名含子网名，认定为项目方账号"),
                        "profile": prof,
-                       "empty_reason": ("账号累计 %d 条公开贴文" % st if st >= 0
-                                        else "页面可见资料，未取到累计贴文数")}
+                       "empty_reason": ("账号累计 %d 条公开贴文，但本次时间线未取到（网络/限流）"
+                                        % _st if _tl_failed else
+                                        ("账号累计 %d 条公开贴文" % _st if _st >= 0
+                                         else "页面可见资料，未取到累计贴文数"))}
+                if _tl_failed:
+                    rec["err"] = ("官方账号 @%s 已确认，但本次时间线未取到（网络/限流），"
+                                  "其最近动态未纳入" % (prof.get("handle") or h))
                 if official is None:
                     official = rec
                 if log:
-                    log("    X @%s：账号已核实（%s），无公开贴文" % (h, rec["empty_reason"]))
+                    log("    X @%s：%s" % (h, rec["empty_reason"]
+                                          if _tl_failed else
+                                          "账号已核实（%s），无公开贴文" % rec["empty_reason"]))
                 break
-            tried.append("%s:无公开贴文" % h)
+            tried.append("%s:%s" % (h, "时间线未取到" if _tl_failed else "无公开贴文"))
             continue
         own = [p for p in posts if p["author"].lower() == h.lower() and not p["is_rt"]]
         blob = " ".join([prof.get("bio") or ""] + [p["text"] for p in own]).lower()
@@ -2193,6 +2318,19 @@ def src_x(meta, site_html="", extra_links=None, days=14, log=None,
                 official = rec
                 all_posts += own
             break        # 官方号已定，不再试其它候选（省时间，也避免误配别人的号）
+        # 账号名就是子网名 + 自己有原创贴文 → 认定为项目方账号，**不再强制要 topic_hits**。
+        # 旧口径要求「名字对得上 且 贴文里出现 bittensor/subnet/tao…」才算官方，
+        # 但升到主网/过审之后，项目方推文往往只讲自己的产品（2027-01-02 实测
+        # @leadpoetlabs 一句话没提 tao，topic_hits=0，整条 X 源被误判「不可达」，
+        # 官方那条「Poet-1 开放权重」的新品公告直接漏掉）。
+        # 名字完全等于子网名已经是很强的归属证据，不能再拿词表卡它。
+        if trusted and name_in_id and own:
+            rec["level"] = "official"
+            rec["note"] = "账号名含子网名且有原创贴文，认定为项目方账号（贴文未提链上术语）"
+            if official is None:
+                official = rec
+                all_posts += own
+            break
         if name_in_posts and topic_hits >= 1:
             rec["level"] = "thirdparty"
             rec["note"] = "非项目方账号，但贴文点名本子网 —— 只可作第三方提及"
@@ -2230,6 +2368,28 @@ def src_x(meta, site_html="", extra_links=None, days=14, log=None,
         linked.sort(key=lambda x: -int(x.get("ts") or 0))
 
     rec = official or third or best
+    # 官方号已确认、但时间线这次没取到（网络/限流）→ 退一步重试一次时间线。
+    # 单次失败多半是代理抖动，重试常能拿到；仍失败就保留「未获取」的如实状态，
+    # 由报告正文的「数据源告警」说明，绝不当成「官推没发东西」。
+    if rec and rec.get("level") == "official" and not rec.get("ok"):
+        _hd = rec.get("handle") or ""
+        if _hd:
+            if log:
+                log("    X @%s：时间线首次未取到，重试一次…" % _hd)
+            _p2, _posts2 = x_user_posts(_hd, pages=2, log=log, want_profile=False,
+                                        prof=rec.get("profile") or {})
+            if _posts2:
+                _own2 = [p for p in _posts2
+                         if p["author"].lower() == _hd.lower() and not p["is_rt"]]
+                rec["ok"] = True
+                rec.pop("err", None)
+                rec.pop("empty_reason", None)
+                rec["items"] = _posts2
+                rec["posts"] = [p["text"] for p in _own2[:10]]
+                rec["links"] = [p["url"] for p in _own2[:10]]
+                rec["nposts"] = str(len(_posts2))
+                if log:
+                    log("    X @%s：重试成功，取到 %d 条贴文" % (_hd, len(_posts2)))
     if rec is None and linked:
         # 官方号没找到，但用户给了链接：以链接为准建一条记录
         rec = {"src": "X", "ok": True, "handle": linked[0]["author"],
@@ -2255,12 +2415,30 @@ def src_x(meta, site_html="", extra_links=None, days=14, log=None,
         rec["links"] = [p["url"] for p in kept[:12]]
         rec["linked"] = linked
         rec["nposts"] = str(len(merged))
+        # 时间线失败、但用户给的链接读到了内容 → 这条源不是「完全没抓到」，
+        # 只是「没覆盖全部动态」。恢复 ok 但保留部分失败的说明，避免
+        # 数据源告警把「有 1 条官宣」也报成「X 完全没抓到」。
+        if not rec.get("ok") and kept:
+            rec["ok"] = True
+            rec["partial"] = True
+            rec["note"] = ((rec.get("note") or "") +
+                           "；时间线未取到，但已读入用户提供的 %d 条具体帖子" % len(linked)).strip("；")
+            rec.pop("err", None)
+            rec["empty_reason"] = ("账号累计 %s 条公开贴文；本次时间线未取到，"
+                                   "仅纳入用户提供的 %d 条" %
+                                   (rec.get("nposts") or "?", len(linked)))
         if log:
             log("    X 结论：@%s（%s），近 %d 天 %d 条，含用户提供 %d 条"
                 % (rec.get("handle"), rec.get("level") or "未定级",
                    int(days or 14), len(kept), len(linked)))
         return rec
-    return {"src": "X", "ok": False, "err": "；".join(tried[-3:]) or "账号不可达",
+    # 全都没成：把失败性质说清楚。网络/限流导致的全灭，绝不能写成「账号不存在」——
+    # 那会让报告和用户都以为「这个子网没有官推」，而实际上是这次没连上。
+    _all_net = bool(tried) and all("网络失败" in t for t in tried)
+    _err = ("网络/限流导致 X 未取到（非账号不存在，建议稍后重试）：%s"
+            % "；".join(tried[-3:])) if _all_net else \
+           ("；".join(tried[-3:]) or "账号不可达")
+    return {"src": "X", "ok": False, "err": _err, "net_fail": _all_net,
             "posts": [], "items": [], "recent": []}
 
 
@@ -2824,21 +3002,95 @@ _TL_ITEM_RE = re.compile(r"^\s*[-*•]\s*")
 _TL_DATE_ANY_RE = re.compile(r"^\s*[-*•]?\s*(?:(\d{4})-)?(\d{1,2})-(\d{2})\s*[·•]")
 
 
-def _tl_event_date(line, base_year):
+def _tl_infer_year(mo, dy, now=None):
+    """由「月-日」反推事件所属年份（没有年份的条目用）。
+
+    以前的做法是「拿同段里第一条带年份的条目的年份当基准」——只要模型把首条
+    写错一次，后面全部跟着错（2027-01-02 的 SN71 报告首条被写成年底的
+    「2027-12-11」，于是 11-19/11-26 全被归成 2027 年的事件）。
+
+    现在改成**以今天为锚**：事件不可能发生在未来。
+    - 月日 ≤ 今天的月日 → 今年（含今天，即当天发生的）
+    - 月日 > 今天的月日 → 去年（典型：1 月看 12-30 的讨论）
+    这样 1 月初出报告时，11-19 归到去年、01-02 归到今年，跨年自然正确。
+    """
+    today = now or datetime.datetime.now(TZ)
+    return today.year if (mo, dy) <= (today.month, today.day) else today.year - 1
+
+
+def _tl_event_date(line, base_year, now=None):
     """从一条时间线事件解析 (year, month, day)；无日期返回 None。
 
-    首条常写完整 `2026-11-13`，其余写 `11-14`。缺年份时用 base_year 补齐。
-    对「跨年但只写了月日」的边界（如 12-30 与 01-02 同报告）：若月日明显大于
-    带年份条目的月日，视为上一年——这里用简单的「12 月且.base 是 1 月」兜底。
+    显式写了年份就用写的，但**未来日期必须纠正**（事件不可能还没发生）——
+    模型照抄提示词里的示例年份、或把跨年写反，都会产出未来日期，直接放行会
+    让时间线倒序把这条排到最前，读者以为发生了明年的事。
+    没写年份时由 `_tl_infer_year()` 以今天为锚反推。
     """
     m = _TL_DATE_ANY_RE.match(line or "")
     if not m:
         return None
-    yr = int(m.group(1)) if m.group(1) else base_year
     mo, dy = int(m.group(2)), int(m.group(3))
     if not (1 <= mo <= 12 and 1 <= dy <= 31):
         return None
+    today = now or datetime.datetime.now(TZ)
+    if m.group(1):
+        yr = int(m.group(1))
+        # 只纠正「明确晚于今天」的年份，不动合理的历史年份（跨年报告要能写去年）
+        if (yr, mo, dy) > (today.year, today.month, today.day):
+            yr = _tl_infer_year(mo, dy, today)
+    else:
+        yr = _tl_infer_year(mo, dy, today)
     return (yr, mo, dy)
+
+
+def _tl_fix_line_date(line, now=None):
+    """把单条时间线里「晚于今天」的年份改成合理年份；无需改动时原样返回。
+
+    抽成独立函数是因为三处都要用同一套判据：sort_cap_timeline 解析排序前、
+    整体兜底 _tl_fix_future_dates 遍历每一行、以及后续新加的写回步骤。
+    """
+    today = now or datetime.datetime.now(TZ)
+    m = re.match(r"^(\s*[-*•]?\s*)(\d{4})-(\d{1,2})-(\d{2})(\s*[·•].*)$", line or "")
+    if not m:
+        return line
+    yr, mo, dy = int(m.group(2)), int(m.group(3)), int(m.group(4))
+    if not (1 <= mo <= 12 and 1 <= dy <= 31):
+        return line
+    if (yr, mo, dy) <= (today.year, today.month, today.day):
+        return line
+    ny = _tl_infer_year(mo, dy, today)
+    return "%s%04d-%02d-%02d%s" % (m.group(1), ny, mo, dy, m.group(5))
+
+
+def _tl_fix_future_dates(digest, log=print, now=None):
+    """落盘前兜底：把时间线里晚于今天的日期改成合理年份，并回报改动条数。
+
+    单靠提示词管不住——模型会把示例里的年份照抄成未来的日期（2027-01-02 的
+    SN71 报告把 12-11 写成 2027-12-11）。这里在写出前逐条纠偏，保证读者
+    永远看不到「明天的新闻」。
+    """
+    if not digest:
+        return digest, 0
+    today = now or datetime.datetime.now(TZ)
+    lines = digest.split("\n")
+    ts = next((i for i, ln in enumerate(lines)
+               if _TIME_SECTION_RE.match(ln.strip())), None)
+    if ts is None:
+        return digest, 0
+    te = ts + 1
+    while te < len(lines) and not re.match(r"^\*\*", lines[te].strip()):
+        te += 1
+    fixed = 0
+    for i in range(ts + 1, te):
+        new = _tl_fix_line_date(lines[i], today)
+        if new != lines[i]:
+            lines[i] = new
+            fixed += 1
+            log("时间线未来日期纠正：%s → %s"
+                % (lines[i][:13], new[:13]))
+    if not fixed:
+        return digest, 0
+    return "\n".join(lines), fixed
 
 
 _TL_PROGRESS_CUE_RE = re.compile(
@@ -3032,14 +3284,17 @@ def sort_cap_timeline(digest, log=print, max_events=TIMELINE_MAX_EVENTS):
     items = [ln for ln in seg if ln.strip() and ln != legend]
     if not items:
         return digest, stats
+    # 先把每条的未来日期就地纠正，**再解析排序**。
+    # 只让纠正影响「排序用的元组」是不够的：跨年条目在第 4 步重写时走的是
+    # `rebuilt.append(ln)` 原样分支，会把没改过的字符串（仍带 2027）写回正文。
+    _today = datetime.datetime.now(TZ)
+    items = [_tl_fix_line_date(ln, _today) for ln in items]
 
-    # 基准年份：优先取段内出现的完整年份（通常是旧事件那条），否则用当年
+    # 基准年份只用于「日期缩写时判断要不要带年份」，**不再拿它给缺年份的条目补年份**。
+    # 旧实现把段内第一条带年份的条目当年份基准，模型把首条写错一次就全部跟着错
+    # （2027-01-02 的 SN71：首条写成 2027-12-11，11-19/11-26 全被归到 2027）。
+    # 缺年份的条目现在由 _tl_event_date 以今天为锚反推。
     base_year = datetime.datetime.now(TZ).year
-    for ln in items:
-        mm = re.match(r"^\s*[-*•]?\s*(\d{4})-\d{2}-\d{2}\s*[·•]", ln)
-        if mm:
-            base_year = int(mm.group(1))
-            break
 
     dated, undated = [], []
     for ln in items:
@@ -3178,6 +3433,53 @@ _MARK_OF = {"[bittensor.ai]": "bittensor.ai", "[taostats]": "taostats", "[dtaosc
 _ARCHIVE_MARK = "[档案]"
 
 
+def _source_health_section(sources):
+    """把「哪些数据源没抓到」写成正文里的一节（用户要求在报告里反馈工具失效）。
+
+    为什么必须写进正文而不是只留在文件头：推送出去的是 `digest`，文件头那行
+    「抓取状态」用户根本看不到。2027-01-02 的 SN71 报告里 X 源整条失败
+    （`X✗`），正文却一句没提，于是「官推那条 Poet-1 新品公告」被悄悄漏掉，
+    读者以为报告已经覆盖了 X —— 这比报告短得多严重。
+
+    只写失败源，全部成功时返回空串（不占篇幅）。每条写清：哪个源、为什么失败、
+    因此可能漏了什么。来源清单按重要性排序，X/新闻/官网优先。
+    """
+    if not sources:
+        return ""
+    # 重要性排序：漏掉这些源会直接导致「重要事件缺失」，必须排在前面
+    _order = ["X", "X 生态圈", "Google News", "官网", "GitHub", "DuckDuckGo",
+              "taostats", "bittensor.ai", "dtaoscan", "收入/回购"]
+    _impact = {
+        "X": "项目方/相关方的新公告、新品、合作、参数变更可能遗漏",
+        "X 生态圈": "生态账号对本子网的提及可能遗漏",
+        "Google News": "外部媒体报道可能遗漏",
+        "官网": "官网公告与产品更新可能遗漏",
+        "GitHub": "代码提交与新版本发布可能遗漏",
+        "DuckDuckGo": "搜索结果里的第三方信息可能遗漏",
+        "taostats": "链上指标缺失，当前数据可能不完整",
+        "bittensor.ai": "链上指标缺失，当前数据可能不完整",
+        "dtaoscan": "链上指标缺失，当前数据可能不完整",
+        "收入/回购": "收入与回购数据缺失",
+    }
+    bad = []
+    for k in _order:
+        v = sources.get(k)
+        if v is None or v.get("ok"):
+            continue
+        # 「超时跳过」与「明确失败」都算没抓到；skipped 但 ok 的不算
+        err = (v.get("err") or "未获取").strip()
+        bad.append((k, err[:80], _impact.get(k, "相关资讯可能遗漏")))
+    if not bad:
+        return ""
+    lines = ["⚠️ **数据源告警（本次未能完整抓取，下列渠道内容缺失）**"]
+    for k, err, impact in bad:
+        lines.append("- **%s 抓取失败**（%s）→ %s；本节未覆盖该渠道，**不代表该渠道无动态**"
+                     % (k, err, impact))
+    lines.append("> 提醒：上面缺的源里若有新品发布、合作、链上参数变更等**重要事件**，"
+                 "本报告不会体现。需要补齐时请单独要求重跑，或稍后重试（多为网络/反爬/限流导致）。")
+    return "\n".join(lines)
+
+
 def audit_sources(digest, sources, log=print):
     """抓取失败的源不许被当成引用。
 
@@ -3296,8 +3598,12 @@ _RESEARCH_PROMPT_TMPL = (
     "你只写下面四段，严格按顺序，不要加别的段：\n"
     "\n**🗓 重要事件时间线**（报告主体，占 50%% 以上篇幅；外部资讯并入本段并标红）\n"
     "**每行一条，以 `- ` 开头，条与条之间不要空行**。格式固定为：`- 月-日 · 事件 · 验证状态`\n"
-    "- **日期写法**：同一份报告里年份只出现一次。**首条**写 `2026-10-30`，"
-    "其后各条一律只写 `10-31`、`11-06`，**不许再重复 2026**。跨年时才重新写年份。\n"
+    "- **日期写法**：同一份报告里年份只出现一次。**首条**写完整日期，例如 `%(thisyear)d-10-30`，"
+    "其后各条一律只写 `10-31`、`11-06`，**不许再重复年份**。跨年时才重新写年份。\n"
+    "- **年份铁律**：**今天是 %(today)s，任何事件的日期都不许晚于今天**。"
+    "写日期前先想「这件事真的已经发生了吗」；拿不准月份年份就只写 `月-日`，"
+    "**不要凭印象补年份**，更不许照抄示例里的年份。跨年往前推（1 月看到去年 12 月的讨论，"
+    "写 `%(lastyear)d-12-11` 而不是今年）。\n"
     "- **事件**：一句话讲清「谁做了什么 / 发生了什么」，带必要数字。官方动作与社区传闻都要，"
     "但传闻必须在事件里写明是「传言/群内称」，不许写成事实。纯闲聊不进时间线。\n"
     "- **验证状态**：每条结尾必须标，二选一（可带半句理由，不超过 25 字）：\n"
@@ -3433,8 +3739,12 @@ _RESEARCH_PROMPT_TMPL = (
 
 def research_prompt(days=14, max_chars=3000):
     """投研系统提示词（天数、篇幅上限可配：config.research_max_chars）。"""
+    _now = datetime.datetime.now(TZ)
     return _RESEARCH_PROMPT_TMPL % {"days": int(days or 14),
-                                    "max_chars": int(max_chars or 3000)}
+                                    "max_chars": int(max_chars or 3000),
+                                    "today": _now.strftime("%Y-%m-%d"),
+                                    "thisyear": _now.year,
+                                    "lastyear": _now.year - 1}
 
 
 RESEARCH_SYSTEM_PROMPT = research_prompt(14)
@@ -5218,6 +5528,16 @@ def run_research(cfg, sn_arg, targets=None, days=14, log=print, llm=None, push=T
                 extra_handles.append(h)
             if h not in auth_handles:
                 auth_handles.append(h)
+    # 档案里存过的官推（v1.30.95）：一旦确认过一次就写进档案，下次直接当权威候选，
+    # 不用再从「子网名 + 后缀」瞎猜。SN71 就是猜了 8 个候选、密集探测把
+    # fxtwitter 打到限流，真官推 @leadpoetlabs 反而被判成「不可达」。
+    _arc_x = ((prev_arc or {}).get("x_handle") or "").strip()
+    if _arc_x:
+        if _arc_x not in extra_handles:
+            extra_handles.insert(0, _arc_x)
+        if _arc_x not in auth_handles:
+            auth_handles.insert(0, _arc_x)
+        log("   官推按档案复用：@%s（无需重新猜测）" % _arc_x)
     if extra_links:
         log("   待读取的 X 帖链接：%d 条（来自反馈/群聊）" % len(extra_links))
     if extra_handles:
@@ -5229,6 +5549,11 @@ def run_research(cfg, sn_arg, targets=None, days=14, log=print, llm=None, push=T
     sources = collect(meta, sn, log=log, extra_x_links=extra_links,
                       extra_x_handles=extra_handles,
                       authority_x_handles=auth_handles, days=days)
+    # 确认到官方账号就记下来，随报告一起落档（见 attach_research 的 x_handle），
+    # 下次直接复用，避免每次重新猜账号、反复探测触发限流。
+    _xs = sources.get("X") or {}
+    if _xs.get("ok") and _xs.get("level") == "official" and _xs.get("handle"):
+        meta["x_handle"] = _xs["handle"]
     # 知识库缺名称/官网时，用数据站页面反查补齐，再补抓依赖这些字段的源（官网/GitHub/搜索/X）
     before = (meta.get("name"), meta.get("url"), meta.get("github"))
     meta = enrich_meta(meta, sources, log=log)
@@ -5478,6 +5803,12 @@ def run_research(cfg, sn_arg, targets=None, days=14, log=print, llm=None, push=T
         digest, _tstat = sort_cap_timeline(digest, log=log)
     except Exception as e:
         log("时间线倒序/限条跳过（%s）" % e)
+    # 落盘前再兜一道「未来日期」：排序把最新排到首条后，若首条本身是模型写错的
+    # 未来年份，读者第一眼看到的还是明年的事。这里按今天逐条纠偏。
+    try:
+        digest, _nfix_future = _tl_fix_future_dates(digest, log=log)
+    except Exception as e:
+        log("时间线未来日期纠正跳过（%s）" % e)
     # 🎯 项目介绍（v1.30.31）：代码层生成并放在最前面。默认不调模型；
     # 只有人工反馈明确说业务变了，才用本次素材做一次定向复核。
     if "项目介绍" in digest:
@@ -5485,6 +5816,16 @@ def run_research(cfg, sn_arg, targets=None, days=14, log=print, llm=None, push=T
     _intro, _biz_changed = _project_intro_block(
         meta, feedback=feedback, llm=llm, text_block=text_block, log=log)
     digest = (_intro + "\n\n" + digest).strip()
+    # ⚠️ 数据源告警（v1.30.95）：任何一个源没抓到，必须在正文里明说，
+    # 而不是只在文件头写个 ✗ —— 推送出去的是正文，用户看不到文件头。
+    try:
+        _warn = _source_health_section(sources)
+        if _warn:
+            digest = _insert_section(digest, _warn, "🗓 重要事件时间线")
+            log("⚠️ 数据源告警：%d 个渠道未抓到，已在正文明确标注"
+                % sum(1 for v in sources.values() if v and not v.get("ok")))
+    except Exception as e:
+        log("数据源告警写入跳过（%s）" % e)
     if _biz_changed:
         meta["biz_changed_from"] = _biz_changed
     title = "🔬 SN%d %s · 重要事件跟踪报告（%s）" % (
@@ -5547,6 +5888,7 @@ def run_research(cfg, sn_arg, targets=None, days=14, log=print, llm=None, push=T
         _arc = A.attach_research(cfg, sn, today, title, digest, sources=ok_srcs,
                                  meta={"name": meta.get("name"), "desc": meta.get("desc"),
                                        "url": meta.get("url"), "github": meta.get("github"),
+                                       "x_handle": meta.get("x_handle") or "",
                                        "biz_changed_from": meta.get("biz_changed_from") or ""},
                                  file_name=fname, log=log,
                                  income_snap=(_LAST_INC_SNAP or None))

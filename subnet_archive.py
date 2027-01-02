@@ -950,6 +950,18 @@ def attach_research(cfg, sn, date_str, title, digest, sources=None, meta=None,
                         src, "人工复核值" if (_biz_changed and k == "biz") else "链上值", meta[k]))
                 arc[src] = meta[k]
 
+    # 官方 X 账号落档（v1.30.95）：确认过一次就记住，下次投研直接当权威候选复用。
+    # 不落档的后果是每次都要从「子网名 + 各种后缀」重新猜，猜错就整条 X 源失败
+    # （SN71 的真官推是 @leadpoetlabs，而子网名是 Leadpoet，靠猜永远差一截）。
+    _xh = (meta.get("x_handle") or "").strip().lstrip("@")
+    if _xh:
+        if (arc.get("x_handle") or "") != _xh:
+            if arc.get("x_handle"):
+                log("   档案官推更新：@%s → @%s" % (arc.get("x_handle"), _xh))
+            else:
+                log("   档案记录官方 X 账号：@%s（下次直接复用，不再重新猜）" % _xh)
+            arc["x_handle"] = _xh
+
     # 从正文里抽：标题句、时间线首条、验证状态统计。
     # 新版报告只有三段（时间线/当前数据/预期跟踪），没有「一句话结论」了 ——
     # 标题取「时间线里第一条✅已验证事件」，比人工编一句结论更贴合「以事件为主」的定位。

@@ -62,7 +62,7 @@ for _stream_name in ("stdout", "stderr"):
 #   不兼容的配置/命令变更   -> MAJOR +1
 # 每次改动请同步更新 README 顶部版本行与 CHANGELOG.md
 # ----------------------------------------------------------------------------
-__version__ = "1.30.94"
+__version__ = "1.30.95"
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -7477,10 +7477,19 @@ if __name__ == "__main__":
             # 分隔符用 `~fb`：argparse 会把以 `-` 开头的 token 当成选项，
             # `--fb` 会被直接拒掉（实测 unrecognized arguments），`~fb` 安全。
             feedback = ""
-            if "~fb" in rest:
-                i = rest.index("~fb")
-                feedback = " ".join(rest[i + 1:]).strip()
-                rest = rest[:i]
+            # 兼容两种写法：`research 71 ~fb 反馈内容`（分开传）与
+            # `research 71 "~fb 反馈内容"`（整段被引号包成一个 argv）。
+            # 后者以前识别不到，feedback 静默变空 —— 用户明明给了官推和链接，
+            # 报告却当成没给（2027-01-02 SN71 实测：`含用户提供 0 条`）。
+            for _i, _tok in enumerate(rest):
+                if _tok == "~fb":
+                    feedback = " ".join(rest[_i + 1:]).strip()
+                    rest = rest[:_i]
+                    break
+                if _tok.startswith("~fb"):
+                    feedback = (" ".join([_tok[3:].strip()] + rest[_i + 1:])).strip()
+                    rest = rest[:_i]
+                    break
             sn_arg = rest.pop(0) if rest else ""
             if not sn_arg:
                 raise RuntimeError("research 需要指定子网，例如：python pipeline.py research 29")
